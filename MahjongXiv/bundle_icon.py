@@ -34,6 +34,7 @@ def main() -> int:
                     continue
                 zout.writestr(item, zin.read(item.filename))
             zout.write(icon_path, arcname="Images/Icon.png")
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, zip_path)
     finally:
         if os.path.exists(tmp_path):

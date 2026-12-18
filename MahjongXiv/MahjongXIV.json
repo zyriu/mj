@@ -1,11 +1,11 @@
 {
-    "Author": "kuchris",
+    "Author": "zyriu",
     "Name": "MahjongXIV",
     "Punchline": "Read-only EV & defense advisor for Doman Mahjong.",
     "Description": "Reads Doman Mahjong tables and recommends highest-EV discards, riichi/dama, calls, and riichi defense with an optional tile highlight overlay. Strictly read-only: never sends game inputs.",
     "ApplicableVersion": "any",
-    "RepoUrl": "https://github.com/kuchris/MahjongXIV",
-    "IconUrl": "https://raw.githubusercontent.com/kuchris/MahjongXIV/main/MahjongXiv/Images/Icon.png",
+    "RepoUrl": "https://github.com/zyriu/mj",
+    "IconUrl": "https://raw.githubusercontent.com/zyriu/mj/main/MahjongXiv/Images/Icon.png",
     "Tags": [
         "mahjong",
         "doman mahjong",

@@ -2,48 +2,49 @@ namespace MahjongXiv.Core.Game;
 
 public enum TableKind
 {
-    /// <summary>A casual Duty Finder table; auto-play may act.</summary>
     Casual,
-
-    /// <summary>A ranked table (rating at stake against humans); auto-play acts only when opted in.</summary>
     Ranked,
-
-    /// <summary>The current duty is not a known casual table (unread, custom, or added by a patch).</summary>
     Unknown,
 }
 
+/// <summary>Table rules inferred from the active Doman Mahjong Duty Finder entry.</summary>
+internal readonly record struct TableRules(TableKind Kind, bool KuitanEnabled, bool IsQuickMatch, string Label);
+
 /// <summary>
-/// Decides whether auto-play may send inputs at the current table. Ranked tables are allowed only
-/// when the player opted in (<see cref="Configuration.AllowRankedAutoPlay"/>). Every Doman Mahjong duty shares
-/// territory 831 (The Manderville Tables), so the ContentFinderCondition row is the only reliable
-/// discriminator. Fails closed: only the known casual rows are allowed, so a ranked row added by a
-/// later patch is blocked rather than played. Row ids read from the game's ContentFinderCondition
-/// sheet (2026-10-14).
+/// Reads the current Doman Mahjong Duty Finder row (ContentFinderCondition) so the advisor knows
+/// whether kuitan is enabled and whether the match is an East-only quick match or a full hanchan.
+/// Every Doman Mahjong duty shares territory 831 (The Manderville Tables), so CFC is the exact discriminator.
 /// </summary>
 internal static class EmjTableGuard
 {
-    // Novice/Advanced Mahjong (Full Ranked Match) = 643/644; (Quick Ranked Match) = 766/767.
-    private static readonly HashSet<uint> RankedCfc = [643, 644, 766, 767];
+    // Ranked: Full (Novice 643, Advanced 644), Quick (Novice 766, Advanced 767). All use kuitan ON.
+    private static readonly HashSet<uint> RankedFullCfc = [643, 644];
+    private static readonly HashSet<uint> RankedQuickCfc = [766, 767];
 
-    // Four-player Mahjong (Full Match, Kuitan Enabled/Disabled) = 645/650; (Quick Match, ...) = 768/769.
-    private static readonly HashSet<uint> CasualCfc = [645, 650, 768, 769];
+    // Casual: Full (Kuitan ON 645, OFF 650), Quick (Kuitan ON 768, OFF 769).
+    private const uint CasualFullKuitanOn = 645;
+    private const uint CasualFullKuitanOff = 650;
+    private const uint CasualQuickKuitanOn = 768;
+    private const uint CasualQuickKuitanOff = 769;
 
-    /// <summary>The current ContentFinderCondition row id, or 0 when none is active.</summary>
     public static uint CurrentCfc => Plugin.DutyState.ContentFinderCondition.RowId;
 
-    public static TableKind Current => Classify(CurrentCfc);
+    public static TableRules CurrentRules => Classify(CurrentCfc);
 
-    public static TableKind Classify(uint cfc)
-        => CasualCfc.Contains(cfc) ? TableKind.Casual
-            : RankedCfc.Contains(cfc) ? TableKind.Ranked
-            : TableKind.Unknown;
-
-    /// <summary>Player-facing reason auto-play refuses this table, or null when it may act.</summary>
-    public static string? BlockReason(TableKind kind) => kind switch
+    public static TableRules Classify(uint cfc)
     {
-        TableKind.Casual => null,
-        TableKind.Ranked when Plugin.Cfg.AllowRankedAutoPlay => null,
-        TableKind.Ranked => "Ranked table — auto-play is off here (enable it under /mj config). Suggestions still work.",
-        _ => "Not a recognized casual table — auto-play is disabled here. Suggestions still work.",
-    };
+        if (RankedQuickCfc.Contains(cfc))
+            return new TableRules(TableKind.Ranked, KuitanEnabled: true, IsQuickMatch: true, "Ranked Quick");
+        if (RankedFullCfc.Contains(cfc))
+            return new TableRules(TableKind.Ranked, KuitanEnabled: true, IsQuickMatch: false, "Ranked Full");
+
+        return cfc switch
+        {
+            CasualQuickKuitanOn => new TableRules(TableKind.Casual, KuitanEnabled: true, IsQuickMatch: true, "Casual Quick"),
+            CasualQuickKuitanOff => new TableRules(TableKind.Casual, KuitanEnabled: false, IsQuickMatch: true, "Casual Quick (No Kuitan)"),
+            CasualFullKuitanOn => new TableRules(TableKind.Casual, KuitanEnabled: true, IsQuickMatch: false, "Casual Full"),
+            CasualFullKuitanOff => new TableRules(TableKind.Casual, KuitanEnabled: false, IsQuickMatch: false, "Casual Full (No Kuitan)"),
+            _ => new TableRules(TableKind.Unknown, KuitanEnabled: true, IsQuickMatch: false, "Table"),
+        };
+    }
 }

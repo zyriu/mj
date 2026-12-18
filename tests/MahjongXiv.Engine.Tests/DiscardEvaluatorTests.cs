@@ -111,4 +111,19 @@ public class DiscardEvaluatorTests
         Assert.Equal(cut5pPlain, cut5pAka);          // aka went with the discard
         Assert.Equal(cut4zPlain + 40, cut4zAka);     // aka kept: one dora of held value
     }
+
+    [Fact]
+    public void MeldAka_CountsInOpenTenpaiEv_AndSurvivesPlainFiveDiscard()
+    {
+        // Open pon of 5p containing red 5p (MeldAka = 1); concealed 234m 5p 234s 67s 88s (11 tiles).
+        // Cutting plain 5p reaches tanyao tenpai (5s/8s) and must still score the melded red 5p.
+        var melds = new[] { new Meld(MeldKind.Pon, [Tiles.Index("5p"), Tiles.Index("5p"), Tiles.Index("5p")]) };
+        var noMeldAka = new EvalContext { Closed = false, Kuitan = true, MeldAka = 0 };
+        var withMeldAka = new EvalContext { Closed = false, Kuitan = true, MeldAka = 1 };
+
+        long plainVal = Cut(Rank("234m5p2346788s", noMeldAka, melds), "5p").Value;
+        long akaVal = Cut(Rank("234m5p2346788s", withMeldAka, melds), "5p").Value;
+
+        Assert.True(akaVal > plainVal);
+    }
 }

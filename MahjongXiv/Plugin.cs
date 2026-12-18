@@ -1,11 +1,11 @@
+using Dalamud.Game.Command;
+using Dalamud.Interface.Windowing;
+using Dalamud.IoC;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
 using MahjongXiv.Core;
 using MahjongXiv.Core.Game;
 using MahjongXiv.Windows;
-using Dalamud.Game.Command;
-using Dalamud.IoC;
-using Dalamud.Interface.Windowing;
-using Dalamud.Plugin;
-using Dalamud.Plugin.Services;
 
 namespace MahjongXiv;
 
@@ -16,12 +16,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static IGameGui GameGui { get; private set; } = null!;
     [PluginService] internal static IClientState ClientState { get; private set; } = null!;
-    [PluginService] internal static IFramework Framework { get; private set; } = null!;
-    [PluginService] internal static IGameInteropProvider GameInteropProvider { get; private set; } = null!;
-    [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
     [PluginService] internal static IDutyState DutyState { get; private set; } = null!;
-    [PluginService] internal static IChatGui ChatGui { get; private set; } = null!;
-    [PluginService] internal static ISigScanner SigScanner { get; private set; } = null!;
 
     internal static Plugin Instance { get; private set; } = null!;
     internal static Configuration Cfg { get; private set; } = null!;
@@ -29,13 +24,8 @@ public sealed class Plugin : IDalamudPlugin
     internal Configuration Configuration { get; }
     internal WindowSystem WindowSystem { get; } = new("MahjongXiv");
 
-    internal AutoPlayController AutoPlay { get; }
-
+    private readonly LiveBoard liveBoard;
     private readonly MainWindow mainWindow;
-    private readonly EmjCaptureLogger captureLogger;
-    private readonly EmjAgentProbe agentProbe = new();
-
-    internal EmjAgentProbe AgentProbe => agentProbe;
     private readonly SuggestionOverlay suggestionOverlay;
 
     public Plugin()
@@ -45,17 +35,15 @@ public sealed class Plugin : IDalamudPlugin
         Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Cfg = Configuration;
 
-        AutoPlay = new AutoPlayController();
-        captureLogger = new EmjCaptureLogger();
-
-        mainWindow = new MainWindow(this);
-        suggestionOverlay = new SuggestionOverlay(this);
+        liveBoard = new LiveBoard();
+        mainWindow = new MainWindow(liveBoard);
+        suggestionOverlay = new SuggestionOverlay(liveBoard);
 
         WindowSystem.AddWindow(mainWindow);
 
         CommandManager.AddHandler(MjConstants.PrimaryCommand, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle the window. /mj auto | suggest [on|off]. Debug: dump|tree|board|melds|capture|probe|diag|events|buttons|click-discard.",
+            HelpMessage = "Toggle the advisor window. /mj on|off|toggle, /mj highlight [on|off]. Read-only debug: dump|tree|board|state|melds|values|options.",
         });
         CommandManager.AddHandler(MjConstants.AliasCommand, new CommandInfo(OnCommand)
         {
@@ -78,10 +66,6 @@ public sealed class Plugin : IDalamudPlugin
         WindowSystem.RemoveAllWindows();
         mainWindow.Dispose();
 
-        AutoPlay.Dispose();
-        captureLogger.Dispose();
-        agentProbe.Dispose();
-
         CommandManager.RemoveHandler(MjConstants.PrimaryCommand);
         CommandManager.RemoveHandler(MjConstants.AliasCommand);
     }
@@ -91,6 +75,26 @@ public sealed class Plugin : IDalamudPlugin
         string[] parts = args.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         switch (parts.Length == 0 ? string.Empty : parts[0])
         {
+            case "on":
+                SetEnabled(true);
+                break;
+            case "off":
+                SetEnabled(false);
+                break;
+            case "toggle":
+                SetEnabled(!Cfg.Enabled);
+                break;
+            case "highlight":
+                string sub = parts.Length > 1 ? parts[1] : "toggle";
+                Cfg.HighlightSuggestedTile = sub switch
+                {
+                    "on" => true,
+                    "off" => false,
+                    _ => !Cfg.HighlightSuggestedTile,
+                };
+                Cfg.Save();
+                MjLog.Info($"Tile highlight {(Cfg.HighlightSuggestedTile ? "ON" : "OFF")}.");
+                break;
             case "dump":
                 EmjAddonDumper.Dump();
                 break;
@@ -106,61 +110,11 @@ public sealed class Plugin : IDalamudPlugin
             case "melds":
                 EmjAddonDumper.DumpMelds();
                 break;
-            case "capture":
-                string sub = parts.Length > 1 ? parts[1] : "toggle";
-                if (sub == "on")
-                    captureLogger.SetCapturing(true);
-                else if (sub == "off")
-                    captureLogger.SetCapturing(false);
-                else
-                    captureLogger.Toggle();
-                break;
-            case "events":
-                EmjClicker.DumpEvents();
-                break;
-            case "buttons":
-                EmjClicker.DumpButtons();
-                break;
-            case "click-discard":
-                EmjClicker.Enabled = (parts.Length > 1 ? parts[1] : "on") != "off";
-                MjLog.Info(EmjClicker.Enabled
-                    ? "Click-discard ON: discards simulate a click on the tile (default)."
-                    : "Click-discard OFF for this session: discards fire the callback directly.");
-                break;
-            case "diag":
-                // Probe (agent states, event 11) plus capture (every callback the table UI fires).
-                bool diag = (parts.Length > 1 ? parts[1] : "on") != "off";
-                agentProbe.SetProbing(diag);
-                captureLogger.SetCapturing(diag);
-                break;
-            case "probe":
-                string probe = parts.Length > 1 ? parts[1] : "toggle";
-                if (probe == "on")
-                    agentProbe.SetProbing(true);
-                else if (probe == "off")
-                    agentProbe.SetProbing(false);
-                else
-                    agentProbe.Toggle();
-                break;
-            case "discard":
-                if (parts.Length > 1 && int.TryParse(parts[1], out int slot))
-                    EmjActuator.DiscardSlot(slot);
-                else
-                    MjLog.Info("Usage: /mj discard <slot 0-13>");
-                break;
-            case "auto":
-            case "suggest":
-                EngageCommand(parts[0] == "suggest" ? PlayMode.Suggest : PlayMode.Auto,
-                    parts.Length > 1 ? parts[1] : "toggle");
-                break;
             case "values":
                 EmjAddonDumper.DumpValues();
                 break;
             case "options":
-                AutoPlayController.LogOptions();
-                break;
-            case "advance":
-                EmjActuator.Advance();
+                EmjAddonDumper.DumpOptions();
                 break;
             default:
                 ToggleMainUi();
@@ -168,29 +122,13 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private void EngageCommand(PlayMode mode, string verb)
+    private void SetEnabled(bool on)
     {
-        switch (verb)
-        {
-            case "off":
-                AutoPlay.SetRunning(false);
-                break;
-            case "on":
-                AutoPlay.SetMode(mode);
-                AutoPlay.SetRunning(true);
-                break;
-            default: // toggle: off if already engaged in this mode, otherwise engage in it
-                if (AutoPlay.Running && AutoPlay.Mode == mode)
-                {
-                    AutoPlay.SetRunning(false);
-                }
-                else
-                {
-                    AutoPlay.SetMode(mode);
-                    AutoPlay.SetRunning(true);
-                }
-                break;
-        }
+        Cfg.Enabled = on;
+        Cfg.Save();
+        if (!on)
+            liveBoard.Reset();
+        MjLog.Info(on ? "Advisor ON (read-only)." : "Advisor PAUSED.");
     }
 
     public void ToggleMainUi() => mainWindow.Toggle();

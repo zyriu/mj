@@ -39,5 +39,7 @@ internal sealed class Wall
 
     public bool HasDraws => next < liveEnd;
 
+    public int Remaining => Math.Max(0, liveEnd - next);
+
     public int Draw() => order[next++];
 }

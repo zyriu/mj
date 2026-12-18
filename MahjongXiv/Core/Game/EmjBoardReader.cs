@@ -1,19 +1,31 @@
+using System.Globalization;
 using System.Numerics;
-using MahjongXiv.Engine;
 using FFXIVClientStructs.FFXIV.Component.GUI;
+using MahjongXiv.Engine;
 
 namespace MahjongXiv.Core.Game;
 
 /// <summary>A read-only snapshot of the player's closed hand and called melds parsed from the Emj addon.</summary>
 internal readonly struct HandSnapshot(
-    int[] counts, int[] akaByType, int tilesRead, string notation, int[] slotTiles, int[] slotIcons, IReadOnlyList<Meld> melds, int visibleNodes)
+    int[] counts,
+    int[] akaByType,
+    int tilesRead,
+    string notation,
+    int[] slotTiles,
+    int[] slotIcons,
+    IReadOnlyList<Meld> melds,
+    int visibleNodes,
+    int meldAka = 0)
 {
     public int[] Counts { get; } = counts;
 
-    /// <summary>Red-five copies per tile type (only the 5m/5p/5s entries can be non-zero).</summary>
+    /// <summary>Red-five copies in concealed hand per tile type (only the 5m/5p/5s entries can be non-zero).</summary>
     public int[] AkaByType { get; } = akaByType;
 
-    public int AkaCount => AkaByType.Sum();
+    /// <summary>Red-five copies inside the player's own called melds.</summary>
+    public int MeldAka { get; } = meldAka;
+
+    public int AkaCount => AkaByType.Sum() + MeldAka;
     public int TilesRead { get; } = tilesRead;
 
     /// <summary>Hand-tile nodes that were visible (i.e. decode was attempted). Visible &gt; 0 with TilesRead == 0 means the textures weren't recognized.</summary>
@@ -23,7 +35,7 @@ internal readonly struct HandSnapshot(
     /// <summary>Tile index per hand slot 0-13 (node order; slot 13 = drawn tile), or -1 if empty.</summary>
     public int[] SlotTiles { get; } = slotTiles;
 
-    /// <summary>Raw 0760xx texture icon id per hand slot, used to replay the [15, icon] highlight, or -1.</summary>
+    /// <summary>Raw 0760xx texture icon id per hand slot, or -1 if empty.</summary>
     public int[] SlotIcons { get; } = slotIcons;
 
     /// <summary>The player's open melds, left to right; empty for a fully concealed hand.</summary>
@@ -33,16 +45,16 @@ internal readonly struct HandSnapshot(
     public int MeldCount => Melds.Count;
 }
 
-/// <summary>A selectable button in a call / self-action popup and the [11, Option] value that fires it.</summary>
+/// <summary>A selectable button in a call / self-action popup and its zero-based position.</summary>
 internal readonly record struct ActionOption(string Label, int Option);
 
-/// <summary>One seat's info panel: name, seat wind text, score, and whether a Riichi! badge is up.</summary>
-internal readonly record struct PlayerPanel(string Name, string Wind, int Score, bool Riichi);
+/// <summary>One seat's info panel: name, seat wind text, score (null if unreadable), and whether a Riichi! badge is up.</summary>
+internal readonly record struct PlayerPanel(string Name, string Wind, int? Score, bool Riichi);
 
 /// <summary>
 /// Everything visible on the table beyond our own hand: the four rivers, dora indicators, opponent
-/// meld tiles, and per-seat panels. Index 0 of <see cref="Rivers"/>/<see cref="Panels"/> is the
-/// local player; the opponent river↔panel pairing follows node-id order (pending live confirmation).
+/// meld tiles, per-seat panels, and best-effort round wind. Index 0 of <see cref="Rivers"/>/<see cref="Panels"/>
+/// is the local player; the opponent river↔panel pairing follows node-id order (confirm live via <c>/mj state</c>).
 /// </summary>
 internal sealed class BoardSnapshot
 {
@@ -51,9 +63,30 @@ internal sealed class BoardSnapshot
     public required IReadOnlyList<int> OpponentMeldTiles { get; init; }
     public required IReadOnlyList<PlayerPanel> Panels { get; init; }
 
+    /// <summary>Parsed table round wind (0-3 East..North), or -1 if not found on screen.</summary>
+    public int RoundWind { get; init; } = -1;
+
     public IReadOnlyList<int> OwnRiver => Rivers[MjConstants.SelfIndex];
 
     public bool OwnRiichi => Panels[MjConstants.SelfIndex].Riichi;
+
+    public int TotalRiverTiles
+    {
+        get
+        {
+            int sum = 0;
+            for (int i = 0; i < Rivers.Count; i++)
+                sum += Rivers[i].Count;
+            return sum;
+        }
+    }
+
+    /// <summary>
+    /// Estimated live-wall draws left between discards (70 at deal; each draw adds 1 net river tile across pon/chi,
+    /// and each kan consumes 1 extra wall replacement tile). Subtract 1 while holding a 14th tile on your turn.
+    /// </summary>
+    public int EstimatedRemainingDraws
+        => Math.Clamp(70 - TotalRiverTiles - Math.Max(0, DoraIndicators.Count - 1), 0, 70);
 
     public bool AnyOpponentRiichi
     {
@@ -63,19 +96,6 @@ internal sealed class BoardSnapshot
                 if (i != MjConstants.SelfIndex && Panels[i].Riichi)
                     return true;
             return false;
-        }
-    }
-
-    /// <summary>Rivers of every opponent currently in riichi (the discards that are 100% safe against them).</summary>
-    public List<IReadOnlyList<int>> ThreatRivers
-    {
-        get
-        {
-            var threats = new List<IReadOnlyList<int>>();
-            for (int i = 0; i < Panels.Count && i < Rivers.Count; i++)
-                if (i != MjConstants.SelfIndex && Panels[i].Riichi)
-                    threats.Add(Rivers[i]);
-            return threats;
         }
     }
 
@@ -103,9 +123,8 @@ internal sealed class BoardSnapshot
 }
 
 /// <summary>
-/// Read-only observer of the Doman Mahjong "Emj" addon. Phase 1: parse the player's hand by
-/// walking the known hand-tile nodes and decoding each tile from its image texture id.
-/// Everything here is best-effort and gated on node visibility; node ids need live re-verification.
+/// Strictly read-only observer of the Doman Mahjong "Emj" / "EmjL" addon. Never mutates game state
+/// or fires callbacks; every pointer and node-type cast is bounds- and type-checked before dereference.
 /// </summary>
 internal static unsafe class EmjBoardReader
 {
@@ -134,15 +153,20 @@ internal static unsafe class EmjBoardReader
         return false;
     }
 
-    /// <summary>The addon's AtkValues[0] state code (30 = our discard turn), or -1 if unavailable.</summary>
+    /// <summary>The addon's AtkValues[0] state code (6/28/30 = our turn, 15 = call), or -1 if unavailable.</summary>
     public static int ReadStateCode()
     {
         if (!TryGetAddon(out AtkUnitBase* addon))
             return -1;
-        return addon->AtkValues != null ? addon->AtkValues[0].Int : -1;
+        return ReadStateCode(addon);
     }
 
-    /// <summary>Read a string AtkValue by index (e.g. the offered-action label at [7]), or null.</summary>
+    internal static int ReadStateCode(AtkUnitBase* addon)
+        => addon != null && addon->AtkValues != null && addon->AtkValuesCount > 0
+            ? addon->AtkValues[0].Int
+            : -1;
+
+    /// <summary>Read a string AtkValue by index (e.g. an action label at [7]), or null.</summary>
     public static string? ReadActionLabel(int index)
     {
         if (!TryGetAddon(out AtkUnitBase* addon) || addon->AtkValues == null)
@@ -157,9 +181,8 @@ internal static unsafe class EmjBoardReader
     }
 
     /// <summary>
-    /// The action buttons offered by the current call / self-action popup, left to right. Labels live in
-    /// consecutive string AtkValues from <see cref="MjConstants.ActionButtonBaseIndex"/>; a button's
-    /// fire value is its position in that run ([7]->0, [8]->1, ...). Empty on an ordinary discard turn.
+    /// The action buttons currently offered by a call / self-action popup, left to right. Labels live in
+    /// consecutive string AtkValues from <see cref="MjConstants.ActionButtonBaseIndex"/>.
     /// </summary>
     public static IReadOnlyList<ActionOption> ReadActionOptions()
     {
@@ -220,14 +243,14 @@ internal static unsafe class EmjBoardReader
             }
         }
 
-        snapshot = new HandSnapshot(counts, akaByType, read, ToNotation(counts), slots, icons, ReadMelds(addon), visible);
+        IReadOnlyList<Meld> melds = ReadMelds(addon, out int meldAka);
+        snapshot = new HandSnapshot(counts, akaByType, read, ToNotation(counts), slots, icons, melds, visible, meldAka);
         return read > 0;
     }
 
     /// <summary>
     /// Screen-space bounding box of a hand slot's tile node (0-12 = closed hand left to right, 13 = the
-    /// drawn tile), for painting an overlay over the live board. Mirrors <see cref="TryReadHand"/>'s node
-    /// mapping. False when the addon or that node is not currently on screen.
+    /// drawn tile), for painting an overlay over the live board.
     /// </summary>
     public static bool TryGetHandSlotRect(int slot, out Vector2 min, out Vector2 max)
     {
@@ -250,7 +273,6 @@ internal static unsafe class EmjBoardReader
         return true;
     }
 
-    /// <summary>Cumulative render scale of a node: its own scale times every ancestor's, up to the addon root.</summary>
     private static Vector2 NodeScale(AtkResNode* node)
     {
         var scale = new Vector2(node->ScaleX, node->ScaleY);
@@ -259,11 +281,8 @@ internal static unsafe class EmjBoardReader
         return scale;
     }
 
-    /// <summary>
-    /// Read the whole visible table state. Best-effort: returns null when the addon is not up;
-    /// individual elements degrade to empty lists if their nodes are missing.
-    /// </summary>
-    public static BoardSnapshot? TryReadBoard()
+    /// <summary>Read the whole visible table state. Best-effort: returns null when the addon is not up.</summary>
+    public static BoardSnapshot? TryReadBoard(bool readRoundWind = true)
     {
         if (!TryGetAddon(out AtkUnitBase* addon))
             return null;
@@ -276,12 +295,28 @@ internal static unsafe class EmjBoardReader
         CollectTiles(addon->GetNodeById(MjConstants.DoraGroupNodeId), dora, depth: 0);
 
         var meldTiles = new List<int>();
+        var oppSlotTiles = new List<int>();
         foreach (uint id in MjConstants.OpponentMeldAreaNodeIds)
-            CollectTiles(addon->GetNodeById(id), meldTiles, depth: 0);
+        {
+            oppSlotTiles.Clear();
+            CollectTiles(addon->GetNodeById(id), oppSlotTiles, depth: 0);
+            if (oppSlotTiles.Count == 2 && oppSlotTiles[0] == oppSlotTiles[1])
+            {
+                // Concealed kan displays 2 face-up + 2 face-down tiles; all 4 copies are accounted for.
+                for (int c = 0; c < 4; c++)
+                    meldTiles.Add(oppSlotTiles[0]);
+            }
+            else
+            {
+                meldTiles.AddRange(oppSlotTiles);
+            }
+        }
 
         var panels = new PlayerPanel[MjConstants.PlayerPanelNodeIds.Length];
         for (int i = 0; i < panels.Length; i++)
             panels[i] = ReadPanel(addon, MjConstants.PlayerPanelNodeIds[i]);
+
+        int roundWind = readRoundWind ? FindRoundWind(addon) : -1;
 
         return new BoardSnapshot
         {
@@ -289,7 +324,58 @@ internal static unsafe class EmjBoardReader
             DoraIndicators = dora,
             OpponentMeldTiles = meldTiles,
             Panels = panels,
+            RoundWind = roundWind,
         };
+    }
+
+    /// <summary>Scan visible text nodes for a round label such as "East 1" or "South 2", returning 0-3 or -1.</summary>
+    public static int TryReadRoundWind()
+        => TryGetAddon(out AtkUnitBase* addon) ? FindRoundWind(addon) : -1;
+
+    private static int FindRoundWind(AtkUnitBase* addon)
+    {
+        if (addon->RootNode == null)
+            return -1;
+        return FindRoundWindNode(addon->RootNode, depth: 0);
+    }
+
+    private static int FindRoundWindNode(AtkResNode* node, int depth)
+    {
+        if (node == null || depth > 6 || !node->IsVisible())
+            return -1;
+
+        if (node->Type == NodeType.Text)
+        {
+            string text = ((AtkTextNode*)node)->NodeText.ToString();
+            if (EmjStrings.TryParseRoundWind(text, out int wind))
+                return wind;
+            return -1;
+        }
+
+        if ((int)node->Type >= 1000)
+        {
+            AtkComponentBase* component = ((AtkComponentNode*)node)->Component;
+            if (component != null && component->UldManager.NodeList != null)
+            {
+                AtkUldManager* uld = &component->UldManager;
+                for (int i = 0; i < uld->NodeListCount; i++)
+                {
+                    int found = FindRoundWindNode(uld->NodeList[i], depth + 1);
+                    if (found >= 0)
+                        return found;
+                }
+                return -1;
+            }
+        }
+
+        for (AtkResNode* child = node->ChildNode; child != null; child = child->PrevSiblingNode)
+        {
+            int found = FindRoundWindNode(child, depth + 1);
+            if (found >= 0)
+                return found;
+        }
+
+        return -1;
     }
 
     /// <summary>Read one discard river in order: slot 0 is FirstSlot, slot k is FirstSlot*10000+k.</summary>
@@ -318,8 +404,8 @@ internal static unsafe class EmjBoardReader
 
     /// <summary>
     /// Parse a seat's info panel from its text nodes: the wind is the one compass word, the score
-    /// the largest digit-only run (the panel duplicates it with a leading zero), the riichi state a
-    /// "Riichi" badge, and the name the first remaining non-badge text.
+    /// the integer value with largest magnitude (handles negative scores and comma separators),
+    /// the riichi state a "Riichi" badge, and the name the first remaining non-badge text.
     /// </summary>
     private static PlayerPanel ReadPanel(AtkUnitBase* addon, uint id)
     {
@@ -328,7 +414,7 @@ internal static unsafe class EmjBoardReader
 
         string name = string.Empty;
         string wind = string.Empty;
-        int score = 0;
+        int? score = null;
         bool riichi = false;
 
         foreach (string text in texts)
@@ -342,9 +428,10 @@ internal static unsafe class EmjBoardReader
             {
                 riichi = true;
             }
-            else if (text.Length > 0 && text.All(char.IsDigit))
+            else if (TryParseScore(text, out int value))
             {
-                if (int.TryParse(text, out int value) && value > score)
+                // The panel sometimes duplicates a leading-zero display; keep the highest-magnitude score.
+                if (score is null || Math.Abs(value) > Math.Abs(score.Value))
                     score = value;
             }
             else if (name.Length == 0 && !text.Contains('!') && !text.StartsWith('+') && !text.StartsWith('-'))
@@ -354,6 +441,20 @@ internal static unsafe class EmjBoardReader
         }
 
         return new PlayerPanel(name, wind, score, riichi);
+    }
+
+    private static bool TryParseScore(string text, out int value)
+    {
+        value = 0;
+        if (string.IsNullOrEmpty(text) || text.StartsWith('+'))
+            return false;
+
+        // Ignore small delta/count numbers that aren't score-shaped; accept optional leading '-' and commas.
+        return int.TryParse(
+            text,
+            NumberStyles.AllowLeadingSign | NumberStyles.AllowThousands,
+            CultureInfo.InvariantCulture,
+            out value);
     }
 
     /// <summary>Raw, unclassified text nodes under a seat panel — used to capture localized strings for verification.</summary>
@@ -366,7 +467,6 @@ internal static unsafe class EmjBoardReader
         return texts;
     }
 
-    /// <summary>Walk a node subtree, appending every visible non-empty text node's content.</summary>
     private static void CollectTexts(AtkResNode* node, List<string> texts, int depth)
     {
         if (node == null || depth > MjConstants.NodeWalkMaxDepth || !node->IsVisible())
@@ -383,7 +483,7 @@ internal static unsafe class EmjBoardReader
         if ((int)node->Type >= 1000)
         {
             AtkComponentBase* component = ((AtkComponentNode*)node)->Component;
-            if (component != null)
+            if (component != null && component->UldManager.NodeList != null)
             {
                 AtkUldManager* uld = &component->UldManager;
                 for (int i = 0; i < uld->NodeListCount; i++)
@@ -396,15 +496,12 @@ internal static unsafe class EmjBoardReader
             CollectTexts(child, texts, depth + 1);
     }
 
-    /// <summary>
-    /// Parse the player's open melds from their container nodes. Each container's decoded tiles are
-    /// classified into a single chii/pon/kan; groups that do not form a valid meld are skipped.
-    /// </summary>
     public static IReadOnlyList<Meld> ReadMelds()
-        => TryGetAddon(out AtkUnitBase* addon) ? ReadMelds(addon) : Array.Empty<Meld>();
+        => TryGetAddon(out AtkUnitBase* addon) ? ReadMelds(addon, out _) : Array.Empty<Meld>();
 
-    private static IReadOnlyList<Meld> ReadMelds(AtkUnitBase* addon)
+    private static IReadOnlyList<Meld> ReadMelds(AtkUnitBase* addon, out int meldAka)
     {
+        meldAka = 0;
         if (MjConstants.MeldGroupNodeIds.Length == 0)
             return Array.Empty<Meld>();
 
@@ -418,17 +515,38 @@ internal static unsafe class EmjBoardReader
                 continue;
 
             tiles.Clear();
-            CollectTiles(container, tiles, depth: 0);
+            int slotAka = 0;
+            CollectTilesWithAka(container, tiles, ref slotAka, depth: 0);
 
-            if (Meld.TryClassify(tiles, out Meld meld))
-                melds.Add(meld);
+            bool classified = Meld.TryClassify(tiles, out Meld meld)
+                || (tiles.Count == 2 && tiles[0] == tiles[1] && Meld.TryClassify(tiles, faceDownCount: 2, out meld));
+
+            if (!classified)
+                continue;
+
+            // A 4-of-a-kind kan of any five always includes that suit's single red five in Doman Mahjong,
+            // even when the red copy sits face-down in a concealed ankan.
+            if (meld.Kind == MeldKind.Kan
+                && meld.Tiles[0] is EmjTiles.RedFiveMan or EmjTiles.RedFivePin or EmjTiles.RedFiveSou
+                && slotAka == 0)
+            {
+                slotAka = 1;
+            }
+
+            meldAka += slotAka;
+            melds.Add(meld);
         }
 
         return melds;
     }
 
-    /// <summary>Walk a node subtree, appending the tile index of every decodable tile texture found.</summary>
     private static void CollectTiles(AtkResNode* node, List<int> tiles, int depth)
+    {
+        int ignored = 0;
+        CollectTilesWithAka(node, tiles, ref ignored, depth);
+    }
+
+    private static void CollectTilesWithAka(AtkResNode* node, List<int> tiles, ref int akaCount, int depth)
     {
         if (node == null || depth > MjConstants.NodeWalkMaxDepth || !node->IsVisible())
             return;
@@ -436,39 +554,43 @@ internal static unsafe class EmjBoardReader
         if (node->Type == NodeType.Image)
         {
             string? path = GetTexturePath((AtkImageNode*)node);
-            if (EmjTiles.TryFromTexturePath(path, out int tile, out _))
+            if (EmjTiles.TryFromTexturePath(path, out int tile, out bool isAka))
+            {
                 tiles.Add(tile);
+                if (isAka)
+                    akaCount++;
+            }
             return;
         }
 
         if ((int)node->Type >= 1000)
         {
             AtkComponentBase* component = ((AtkComponentNode*)node)->Component;
-            if (component != null)
+            if (component != null && component->UldManager.NodeList != null)
             {
                 AtkUldManager* uld = &component->UldManager;
                 for (int i = 0; i < uld->NodeListCount; i++)
-                    CollectTiles(uld->NodeList[i], tiles, depth + 1);
+                    CollectTilesWithAka(uld->NodeList[i], tiles, ref akaCount, depth + 1);
                 return;
             }
         }
 
         for (AtkResNode* child = node->ChildNode; child != null; child = child->PrevSiblingNode)
-            CollectTiles(child, tiles, depth + 1);
+            CollectTilesWithAka(child, tiles, ref akaCount, depth + 1);
     }
 
-    /// <summary>Hand tile node -> button (NodeList[0]) -> image (NodeList[ImageIndex]) -> texture path.</summary>
+    /// <summary>Hand tile node -> button (NodeList[0]) -> image (NodeList[ImageIndex]) -> texture path, type-checked at every step.</summary>
     private static string? ReadHandTileTexture(AtkResNode* node)
     {
         if ((int)node->Type < 1000)
-            return null; // not a component node
+            return null;
 
-        var component = ((AtkComponentNode*)node)->Component;
+        AtkComponentBase* component = ((AtkComponentNode*)node)->Component;
         if (component == null)
             return null;
 
         AtkResNode* button = GetChildFromUld(&component->UldManager, MjConstants.HandButtonNodeListIndex);
-        if (button == null)
+        if (button == null || (int)button->Type < 1000)
             return null;
 
         AtkComponentBase* buttonComponent = ((AtkComponentNode*)button)->Component;
@@ -476,7 +598,7 @@ internal static unsafe class EmjBoardReader
             return null;
 
         AtkResNode* image = GetChildFromUld(&buttonComponent->UldManager, MjConstants.HandImageNodeListIndex);
-        if (image == null)
+        if (image == null || image->Type != NodeType.Image)
             return null;
 
         return GetTexturePath((AtkImageNode*)image);
@@ -484,7 +606,7 @@ internal static unsafe class EmjBoardReader
 
     private static AtkResNode* GetChildFromUld(AtkUldManager* uld, int index)
     {
-        if (uld == null || index < 0 || index >= uld->NodeListCount)
+        if (uld == null || uld->NodeList == null || index < 0 || index >= uld->NodeListCount)
             return null;
         return uld->NodeList[index];
     }

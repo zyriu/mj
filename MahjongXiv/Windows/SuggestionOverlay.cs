@@ -1,42 +1,55 @@
 using System.Numerics;
-using MahjongXiv.Core.Game;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
+using MahjongXiv.Core.Game;
 
 namespace MahjongXiv.Windows;
 
 /// <summary>
-/// In Suggest mode, paints a marker over the recommended discard tile directly on the live Doman
-/// Mahjong board, so the player can read the move without looking at the cockpit window. Read-only:
-/// it only draws on ImGui's foreground layer and never fires a game input, matching Suggest mode's
-/// no-input contract. Reuses a <see cref="LiveBoard"/> so the highlighted tile is exactly the one the
-/// cockpit's <see cref="SuggestPanel"/> recommends.
+/// Paints a read-only marker over the recommended discard tile directly on the live Doman Mahjong
+/// board, using the shared <see cref="LiveBoard"/> so the highlighted tile always matches the
+/// advisor window. Never sends game inputs.
 /// </summary>
 internal sealed class SuggestionOverlay
 {
-    private readonly Plugin plugin;
-    private readonly LiveBoard board = new();
+    private readonly LiveBoard board;
 
-    public SuggestionOverlay(Plugin plugin) => this.plugin = plugin;
+    public SuggestionOverlay(LiveBoard board) => this.board = board;
 
     public void Draw()
     {
-        if (!plugin.AutoPlay.Running || plugin.AutoPlay.Mode != PlayMode.Suggest || !Plugin.Cfg.HighlightSuggestedTile)
+        Configuration cfg = Plugin.Cfg;
+        if (!cfg.Enabled)
             return;
 
         board.Refresh();
 
-        if (!board.Present || board.Phase != BoardPhase.OurTurn || board.HandComplete || board.BestDiscard < 0)
+        if (!cfg.HighlightSuggestedTile || !board.Present || board.Phase != BoardPhase.OurTurn || board.BestDiscard < 0)
             return;
 
-        int slot = PreferredSlot(board.Snapshot, board.BestDiscard);
+        int slot = board.ForceDrawnSlot
+            ? 13
+            : PreferredSlot(board.Snapshot, board.BestDiscard);
         if (slot < 0 || !EmjBoardReader.TryGetHandSlotRect(slot, out Vector2 min, out Vector2 max))
             return;
 
-        DrawHighlight(min, max);
+        string? badge = null;
+        if (cfg.ShowOverlayBadge)
+        {
+            badge = board.Advice switch
+            {
+                AdviceKind.Tsumogiri => "TSUMOGIRI",
+                AdviceKind.Discard when board.TurnDecision.IsFold => "FOLD",
+                AdviceKind.Discard when board.TurnDecision.DeclareRiichi => "RIICHI",
+                AdviceKind.Discard when board.TurnDecision.IsDama => "DAMA",
+                _ => null,
+            };
+        }
+
+        DrawHighlight(min, max, badge);
     }
 
-    /// <summary>The hand slot to cut: a plain copy of the suggested tile over a red five, matching the actuator's preference.</summary>
+    /// <summary>Prefer cutting a plain copy over a red five so aka dora stays in the hand.</summary>
     private static int PreferredSlot(in HandSnapshot snap, int tile)
     {
         if (snap.SlotTiles is null)
@@ -55,7 +68,7 @@ internal sealed class SuggestionOverlay
         return akaSlot;
     }
 
-    private static void DrawHighlight(Vector2 min, Vector2 max)
+    private static void DrawHighlight(Vector2 min, Vector2 max, string? badge)
     {
         OverlayTheme.Palette palette = OverlayTheme.Resolve(Plugin.Cfg.HighlightColor);
         switch (Plugin.Cfg.HighlightStyle)
@@ -70,9 +83,38 @@ internal sealed class SuggestionOverlay
                 DrawBrackets(min, max, palette);
                 break;
         }
+
+        if (!string.IsNullOrEmpty(badge))
+            DrawBadge(min, max, badge, palette);
     }
 
-    /// <summary>Targeting-reticle corner brackets over a faint tile tint, with a soft outer aura.</summary>
+    private static void DrawBadge(Vector2 min, Vector2 max, string text, OverlayTheme.Palette palette)
+    {
+        var draw = ImGui.GetForegroundDrawList();
+        float scale = ImGuiHelpers.GlobalScale;
+        Vector2 size = ImGui.CalcTextSize(text);
+        var pad = new Vector2(6f * scale, 2.5f * scale);
+
+        float cx = (min.X + max.X) * 0.5f;
+        float topOffset = 10f * scale;
+        if (Plugin.Cfg.HighlightStyle == HighlightStyle.Arrow)
+        {
+            (Vector2 pMin, Vector2 pMax) = Pad(min, max, scale, 0.06f, 0.04f);
+            float w = pMax.X - pMin.X, h = pMax.Y - pMin.Y;
+            float aw = MathF.Max(18f * scale, w * 0.72f);
+            float ah = aw * 0.66f;
+            float maxGap = 6f * scale + h * 0.16f;
+            float padY = min.Y - pMin.Y;
+            topOffset = padY + maxGap + ah + 6f * scale;
+        }
+        var pillMax = new Vector2(cx + size.X * 0.5f + pad.X, min.Y - topOffset);
+        var pillMin = new Vector2(cx - size.X * 0.5f - pad.X, pillMax.Y - size.Y - pad.Y * 2f);
+
+        draw.AddRectFilled(pillMin, pillMax, ImGui.GetColorU32(new Vector4(0.06f, 0.07f, 0.10f, 0.90f)), 4f * scale);
+        draw.AddRect(pillMin, pillMax, ImGui.GetColorU32(Styling.WithAlpha(palette.Bright, 0.90f)), 4f * scale, ImDrawFlags.None, 1.4f * scale);
+        draw.AddText(pillMin + pad, ImGui.GetColorU32(palette.Bright), text);
+    }
+
     private static void DrawBrackets(Vector2 min, Vector2 max, OverlayTheme.Palette palette)
     {
         var draw = ImGui.GetForegroundDrawList();
@@ -116,7 +158,6 @@ internal sealed class SuggestionOverlay
         Corner(max, new Vector2(-1f, -1f));
     }
 
-    /// <summary>A filled arrow bobbing above the tile, pointing down at it, plus a thin tile outline.</summary>
     private static void DrawArrow(Vector2 min, Vector2 max, OverlayTheme.Palette palette)
     {
         var draw = ImGui.GetForegroundDrawList();
@@ -146,7 +187,6 @@ internal sealed class SuggestionOverlay
         draw.AddTriangle(tip, left, right, ImGui.GetColorU32(palette.Bright), 2f * scale);
     }
 
-    /// <summary>A soft, layered pulsing halo around a strong tile tint.</summary>
     private static void DrawGlow(Vector2 min, Vector2 max, OverlayTheme.Palette palette)
     {
         var draw = ImGui.GetForegroundDrawList();
@@ -170,7 +210,6 @@ internal sealed class SuggestionOverlay
             ImDrawFlags.None, MathF.Max(2f * scale, h * 0.05f));
     }
 
-    /// <summary>Grow a tile rect outward so the highlight frames the tile instead of sitting on its edges.</summary>
     private static (Vector2 Min, Vector2 Max) Pad(Vector2 min, Vector2 max, float scale, float fracX, float fracY)
     {
         var pad = new Vector2(

@@ -2,30 +2,27 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game;
 using Dalamud.Interface.Windowing;
-using MahjongXiv.Core;
+using MahjongXiv.Core.Game;
 using MahjongXiv.Engine;
 
 namespace MahjongXiv.Windows;
 
 /// <summary>
-/// The single compact window: table status, mode, start/stop, what the solver suggests or the bot is
-/// doing, the session tally, and the settings in a collapsible section.
+/// Read-only EV advisor window: live table context, primary recommendation (discard, riichi/dama,
+/// defense fold, call, self-kan, nine-terminals), ranked alternatives with danger scores, and settings.
 /// </summary>
 public sealed class MainWindow : Window, IDisposable
 {
-    private const int AlternativeCount = 3;
+    private readonly LiveBoard board;
 
-    private readonly Plugin plugin;
-    private readonly LiveBoard board = new();
-
-    public MainWindow(Plugin plugin) : base("MahjongXIV###MahjongXivMain")
+    internal MainWindow(LiveBoard board) : base("MahjongXIV Advisor###MahjongXivMain")
     {
-        this.plugin = plugin;
-        Size = new Vector2(340, 300);
+        this.board = board;
+        Size = new Vector2(390, 360);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(300, 180),
+            MinimumSize = new Vector2(330, 220),
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
     }
@@ -34,64 +31,63 @@ public sealed class MainWindow : Window, IDisposable
 
     public override void Draw()
     {
-        AutoPlayController auto = plugin.AutoPlay;
         Configuration cfg = Plugin.Cfg;
 
-        board.Refresh();
+        if (cfg.Enabled)
+            board.Refresh();
 
-        DrawStatus(auto);
-        DrawControls(auto);
+        DrawHeader(cfg);
         ImGui.Separator();
 
-        if (auto.BlockedReason is { } blocked)
-            ImGui.TextColored(Styling.AccentAmber, blocked);
         DrawWarnings();
 
-        if (auto.Running && auto.Mode == PlayMode.Auto)
-            DrawAutoActivity(auto);
+        if (!cfg.Enabled)
+        {
+            ImGui.TextColored(Styling.TextDim, "Advisor is paused. Click Enable to resume live EV suggestions.");
+        }
         else
-            DrawSuggestion();
+        {
+            if (cfg.ShowBoardSummary && board.Present)
+                DrawBoardSummary();
+
+            DrawAdvice(cfg);
+        }
 
         ImGui.Spacing();
         if (ImGui.CollapsingHeader("Settings"))
             DrawSettings(cfg);
 
         ImGui.Spacing();
-        ImGui.TextColored(Styling.TextMuted, "Fork of FFXIV-AutoMahjongSolver by Xeldar Alz · AGPL-3.0");
+        ImGui.TextColored(Styling.TextMuted, "Read-only advisor · AGPL-3.0");
     }
 
-    // ---- Status and controls ---------------------------------------------
+    // ---- Header & warnings ------------------------------------------------
 
-    private void DrawStatus(AutoPlayController auto)
+    private void DrawHeader(Configuration cfg)
     {
-        (string text, Vector4 color) = board.Phase switch
-        {
-            BoardPhase.OurTurn => ("Your turn", Styling.AccentSoft),
-            BoardPhase.CallOffered => ("Call offered", Styling.AccentAmberSoft),
-            BoardPhase.BetweenHands => ("Between hands", Styling.AccentBlueSoft),
-            BoardPhase.Watching => ("Watching the table", Styling.TextDim),
-            _ => ("No match open", Styling.TextMuted),
-        };
+        (string text, Vector4 color) = !cfg.Enabled
+            ? ("Paused", Styling.TextMuted)
+            : board.Phase switch
+            {
+                BoardPhase.OurTurn => ("Your turn", Styling.AccentSoft),
+                BoardPhase.CallOffered => ("Call offered", Styling.AccentAmberSoft),
+                BoardPhase.BetweenHands => ("Between hands", Styling.AccentBlueSoft),
+                BoardPhase.Watching => ("Watching the table", Styling.TextDim),
+                _ => ("No match open", Styling.TextMuted),
+            };
 
         ImGui.TextColored(color, $"● {text}");
         ImGui.SameLine();
-        string engaged = !auto.Running ? "stopped" : auto.Mode == PlayMode.Auto ? "auto-play on" : "suggesting";
-        ImGui.TextColored(auto.Running ? Styling.AccentMint : Styling.TextMuted, $"· {engaged}");
-    }
 
-    private static void DrawControls(AutoPlayController auto)
-    {
-        if (ImGui.RadioButton("Suggest", auto.Mode == PlayMode.Suggest))
-            auto.SetMode(PlayMode.Suggest);
-        ImGui.SameLine();
-        if (ImGui.RadioButton("Auto-play", auto.Mode == PlayMode.Auto))
-            auto.SetMode(PlayMode.Auto);
-
-        ImGui.SameLine();
-        float width = 80f * ImGui.GetIO().FontGlobalScale;
+        float width = 76f * ImGui.GetIO().FontGlobalScale;
         ImGui.SetCursorPosX(Math.Max(ImGui.GetCursorPosX(), ImGui.GetWindowContentRegionMax().X - width));
-        if (ImGui.Button(auto.Running ? "Stop" : "Start", new Vector2(width, 0)))
-            auto.SetRunning(!auto.Running);
+        if (ImGui.Button(cfg.Enabled ? "Pause" : "Enable", new Vector2(width, 0)))
+        {
+            cfg.Enabled = !cfg.Enabled;
+            cfg.Save();
+            if (!cfg.Enabled)
+                board.Reset();
+        }
     }
 
     private void DrawWarnings()
@@ -99,16 +95,42 @@ public sealed class MainWindow : Window, IDisposable
         if (board.TilesUnreadable)
             ImGui.TextColored(Styling.AccentRose, "Tiles not recognized: use the default tile design.");
         if (Plugin.ClientState.ClientLanguage != ClientLanguage.English)
-            ImGui.TextColored(Styling.AccentAmber, "Non-English client: seat wind and riichi may be misread.");
+            ImGui.TextColored(Styling.AccentAmber, "Non-English client: seat wind, round wind, and riichi may be misread.");
     }
 
-    // ---- Suggest mode -----------------------------------------------------
+    private void DrawBoardSummary()
+    {
+        EvalContext ctx = board.Context;
+        string round = ctx.RoundWind >= 0 ? EmjStrings.WindName(ctx.RoundWind) : "Round ?";
+        string seat = EmjStrings.WindName(ctx.SeatWind);
+        string kuitan = ctx.Kuitan ? "Kuitan ON" : "No Kuitan";
+        ImGui.TextColored(Styling.TextDim, $"{board.Rules.Label} · {round} · Seat {seat} · {kuitan} · ~{ctx.RemainingDraws} left");
 
-    private void DrawSuggestion()
+        if (board.Board is { DoraIndicators.Count: > 0 } b)
+        {
+            string doraTiles = string.Join(" ", b.DoraIndicators.Select(t => Tiles.Name(YakuCalculator.DoraFromIndicator(t))));
+            ImGui.TextColored(Styling.TextSecondary, $"Dora: {doraTiles}");
+            if (board.Threats.Count > 0)
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(Styling.AccentAmber, $"   ⚠ {board.Threats.Count} Riichi threat{(board.Threats.Count > 1 ? "s" : "")}");
+            }
+        }
+        else if (board.Threats.Count > 0)
+        {
+            ImGui.TextColored(Styling.AccentAmber, $"⚠ {board.Threats.Count} Riichi threat{(board.Threats.Count > 1 ? "s" : "")}");
+        }
+
+        ImGui.Spacing();
+    }
+
+    // ---- Primary advice ---------------------------------------------------
+
+    private void DrawAdvice(Configuration cfg)
     {
         if (!board.Present)
         {
-            ImGui.TextColored(Styling.TextDim, "Open a Doman Mahjong table to see suggestions.");
+            ImGui.TextColored(Styling.TextDim, "Open a Doman Mahjong table to see live EV suggestions.");
             return;
         }
 
@@ -118,81 +140,241 @@ public sealed class MainWindow : Window, IDisposable
             return;
         }
 
-        HandReport report = board.Report;
-        ImGui.TextColored(Styling.TextSecondary, $"Hand: {board.Snapshot.Notation}   ({ShantenText(report.Shanten)})");
+        string meldNote = board.Snapshot.MeldCount > 0 ? $", {board.Snapshot.MeldCount} meld{(board.Snapshot.MeldCount > 1 ? "s" : "")}" : "";
+        ImGui.TextColored(Styling.TextSecondary, $"Hand: {board.Snapshot.Notation}  ({ShantenText(board.Shanten)}{meldNote})");
+        ImGui.Spacing();
 
-        if (board.HandComplete)
+        switch (board.Advice)
         {
-            ImGui.TextColored(Styling.AccentAmber, "Complete hand: declare the win.");
-            return;
-        }
-
-        if (report.Shape == HandShape.Discard && report.Discards.Count > 0)
-        {
-            DiscardOption best = report.Discards[0];
-            ImGui.Text("Discard");
-            ImGui.SameLine();
-            ImGui.TextColored(Styling.AccentSoft, Tiles.Name(best.Tile));
-            ImGui.SameLine();
-            ImGui.TextColored(Styling.TextDim, $"→ {ShantenText(best.Shanten)}, {best.UkeireCount} tiles accept");
-
-            for (int i = 1; i <= AlternativeCount && i < report.Discards.Count; i++)
-            {
-                DiscardOption alt = report.Discards[i];
-                ImGui.TextColored(Styling.TextMuted, $"   or {Tiles.Name(alt.Tile)}: {ShantenText(alt.Shanten)}, {alt.UkeireCount} tiles");
-            }
-        }
-        else if (report.Shape == HandShape.Wait && report.Wait.Count > 0)
-        {
-            string waits = string.Join(" ", report.Wait.Tiles.Select(t => Tiles.Name(t.Tile)));
-            ImGui.TextColored(Styling.TextSecondary, $"Waiting on {waits} ({report.Wait.Count} tiles)");
+            case AdviceKind.Tsumo:
+                DrawTsumoAdvice();
+                break;
+            case AdviceKind.NineTerminals:
+                DrawNineTerminalsAdvice();
+                break;
+            case AdviceKind.Tsumogiri:
+                DrawTsumogiriAdvice();
+                break;
+            case AdviceKind.Discard:
+                DrawDiscardAdvice(cfg);
+                break;
+            case AdviceKind.Call:
+                DrawCallAdvice();
+                break;
+            case AdviceKind.Wait:
+                DrawWaitAdvice();
+                break;
+            default:
+                ImGui.TextColored(Styling.TextMuted, "Waiting for next action…");
+                break;
         }
     }
 
-    private static string ShantenText(int shanten) => shanten switch
+    private void DrawTsumoAdvice()
     {
-        ShantenCalculator.Complete => "complete",
-        0 => "tenpai",
-        _ => $"{shanten}-shanten",
-    };
-
-    // ---- Auto mode --------------------------------------------------------
-
-    private void DrawAutoActivity(AutoPlayController auto)
-    {
-        string now = board.Phase switch
+        ImGui.TextColored(Styling.AccentMint, "DECLARE TSUMO");
+        if (board.TsumoWin is { HasYaku: true } win)
         {
-            BoardPhase.OurTurn when board.HandComplete => "Declaring the win",
-            BoardPhase.OurTurn => "Playing the turn",
-            BoardPhase.CallOffered => board.RonOffered ? "Taking the ron" : "Answering the call",
-            BoardPhase.BetweenHands => "Waiting for the next hand",
-            BoardPhase.Watching => "Watching the table",
-            _ => "Waiting for a match",
-        };
-        ImGui.TextColored(Styling.AccentSoft, now);
+            string yakuNames = string.Join(", ", win.Yaku.Select(y => y.Yaku.ToString()));
+            string score = win.IsYakuman ? $"Yakuman · {board.TsumoPoints:N0}" : $"{win.TotalHan} han {win.Fu} fu · {board.TsumoPoints:N0}";
+            ImGui.TextColored(Styling.TextSecondary, score);
+            ImGui.TextWrapped(yakuNames);
+        }
+    }
 
-        SessionStats stats = auto.Stats;
-        TimeSpan t = stats.Elapsed;
-        string elapsed = t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes}:{t.Seconds:00}";
-        ImGui.TextColored(Styling.TextSecondary, $"Wins {stats.Wins}   Discards {stats.Discards}   Riichi {stats.Riichis}   {elapsed}");
+    private void DrawNineTerminalsAdvice()
+    {
+        NineTerminalsSuggestion nt = board.NineTerminals;
+        Vector4 color = nt.Redeal ? Styling.AccentAmber : Styling.AccentMint;
+        ImGui.TextColored(color, nt.Redeal ? "REDEAL (Nine Terminals)" : "KEEP HAND (Kokushi)");
+        ImGui.TextColored(Styling.TextDim, nt.Reason);
+    }
 
-        if (stats.Recent.Count > 0)
-            ImGui.TextColored(Styling.TextMuted, $"Last: {stats.Recent[0].Label}");
+    private void DrawTsumogiriAdvice()
+    {
+        string tile = board.BestDiscard >= 0 ? Tiles.Name(board.BestDiscard) : "drawn tile";
+        ImGui.TextColored(Styling.AccentSoft, $"Tsumogiri {tile}");
+        ImGui.TextColored(Styling.TextDim, "Locked in riichi.");
+
+        if (board.SelfKan.Take)
+        {
+            ImGui.Spacing();
+            ImGui.TextColored(Styling.AccentMintSoft, $"Kan recommended: {board.SelfKan.Reason}");
+        }
+    }
+
+    private void DrawDiscardAdvice(Configuration cfg)
+    {
+        TurnDecision dec = board.TurnDecision;
+        string tile = Tiles.Name(dec.Discard);
+
+        if (dec.IsFold)
+        {
+            ImGui.TextColored(Styling.AccentAmber, $"FOLD → Cut {tile}");
+        }
+        else
+        {
+            ImGui.Text("Discard");
+            ImGui.SameLine();
+            ImGui.TextColored(Styling.AccentSoft, tile);
+
+            if (dec.DeclareRiichi)
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(Styling.AccentMint, "[RIICHI]");
+            }
+            else if (dec.IsDama)
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(Styling.AccentBlueSoft, "[DAMA]");
+            }
+        }
+
+        ImGui.TextColored(Styling.TextDim, dec.Reason);
+
+        // Show primary tenpai / wait detail if available.
+        if (dec.Alternatives is { Count: > 0 } alts)
+        {
+            EvaluatedOption chosen = FindChosen(alts, dec.Discard);
+            if (chosen.Scored.Tenpai is { Waits.Count: > 0 } tenpai && !dec.IsFold)
+            {
+                string waits = string.Join(" ", tenpai.Waits.Select(w => $"{Tiles.Name(w.Tile)}({w.Remaining})"));
+                int avg = dec.DeclareRiichi
+                    ? tenpai.AvgPoints
+                    : dec.IsDama
+                        ? (tenpai.DamaAvgPoints > 0 ? tenpai.DamaAvgPoints : tenpai.DamaTsumoAvgPoints)
+                        : (tenpai.DamaAvgPoints == 0 && tenpai.DamaTsumoAvgPoints > 0 ? tenpai.DamaTsumoAvgPoints : tenpai.AvgPoints);
+                ImGui.TextColored(Styling.TextSecondary, $"Waits: {waits}  ·  avg ~{avg:N0}");
+                if (chosen.IsFuriten)
+                    ImGui.TextColored(Styling.AccentRose, "Furiten wait (tsumo only)");
+            }
+            else if (!dec.IsFold && chosen.Scored.Option.UkeireCount > 0)
+            {
+                string avgSuffix = chosen.Scored.AvgWinPoints > 0 ? $" · ~{chosen.Scored.AvgWinPoints:N0} tenpai avg" : "";
+                ImGui.TextColored(Styling.TextSecondary, $"{ShantenText(chosen.Scored.Option.Shanten)}, {chosen.Scored.Option.UkeireCount} live tiles{avgSuffix}");
+            }
+        }
+
+        if (board.SelfKan.Take)
+        {
+            ImGui.Spacing();
+            ImGui.TextColored(Styling.AccentMintSoft, $"Self-Kan: {board.SelfKan.Reason}");
+        }
+
+        if (cfg.ShowAlternatives && dec.Alternatives is { Count: > 1 } list)
+        {
+            ImGui.Spacing();
+            bool hasThreats = board.Threats.Count > 0;
+            ImGui.TextColored(Styling.TextMuted, dec.IsFold && hasThreats ? "Other safe cuts:" : "Alternatives:");
+
+            IEnumerable<EvaluatedOption> ordered = dec.IsFold && hasThreats
+                ? list.OrderBy(a => a.Danger.Score)
+                : list;
+
+            int shown = 0;
+            foreach (EvaluatedOption alt in ordered)
+            {
+                if (shown >= cfg.AlternativeCount)
+                    break;
+                if (alt.Scored.Option.Tile == dec.Discard)
+                    continue;
+
+                shown++;
+                string name = Tiles.Name(alt.Scored.Option.Tile);
+                string shanten = ShantenText(alt.Scored.Option.Shanten);
+                int altAvg = alt.Scored.Tenpai is { Waits.Count: > 0, DamaAvgPoints: 0, DamaTsumoAvgPoints: > 0 } altTenpai
+                    && altTenpai.Waits.All(w => w.RonPoints == 0)
+                    ? altTenpai.DamaTsumoAvgPoints
+                    : alt.Scored.AvgWinPoints;
+                string detail = alt.Scored.Option.Shanten == 0 && altAvg > 0
+                    ? $"{alt.Scored.LiveWinTiles} win tiles, ~{altAvg:N0}"
+                    : $"{alt.Scored.Option.UkeireCount} live";
+                string furiten = alt.IsFuriten ? " [FURITEN]" : "";
+                string danger = hasThreats ? $" · {alt.Danger.Tag} ({alt.Danger.Score})" : "";
+
+                Vector4 rowColor = hasThreats && alt.Danger.Score == 0
+                    ? Styling.AccentMintSoft
+                    : hasThreats && alt.Danger.Score >= 70
+                        ? Styling.AccentRose
+                        : Styling.TextMuted;
+
+                ImGui.TextColored(rowColor, $"  {name}: {shanten}, {detail}{furiten}{danger}");
+            }
+        }
+    }
+
+    private void DrawCallAdvice()
+    {
+        CallAdvice c = board.Call;
+        string offered = c.OfferedTile >= 0 ? Tiles.Name(c.OfferedTile) : "";
+
+        switch (c.Action)
+        {
+            case CallAction.Ron:
+                ImGui.TextColored(Styling.AccentMint, "CALL RON");
+                break;
+            case CallAction.Tsumo:
+                ImGui.TextColored(Styling.AccentMint, "CALL TSUMO");
+                break;
+            case CallAction.Pon:
+                string ponCut = c.FollowUpDiscard >= 0 ? $" → cut {Tiles.Name(c.FollowUpDiscard)}" : "";
+                ImGui.TextColored(Styling.AccentMintSoft, $"CALL PON {offered}{ponCut}");
+                break;
+            case CallAction.Chi:
+                string pair = c.ConsumeA >= 0 && c.ConsumeB >= 0
+                    ? $" with {Tiles.Name(c.ConsumeA)}{Tiles.Name(c.ConsumeB)}"
+                    : "";
+                string chiCut = c.FollowUpDiscard >= 0 ? $" → cut {Tiles.Name(c.FollowUpDiscard)}" : "";
+                ImGui.TextColored(Styling.AccentMintSoft, $"CALL CHI {offered}{pair}{chiCut}");
+                break;
+            default:
+                ImGui.TextColored(Styling.TextDim, "PASS");
+                break;
+        }
+
+        if (!string.IsNullOrEmpty(c.Reason))
+            ImGui.TextColored(Styling.TextMuted, c.Reason);
+    }
+
+    private void DrawWaitAdvice()
+    {
+        if (board.WaitTenpai is { Waits.Count: > 0 } tenpai)
+        {
+            if (board.WaitFuriten)
+                ImGui.TextColored(Styling.AccentRose, "FURITEN (tsumo only)");
+
+            ImGui.TextColored(Styling.AccentSoft, $"Tenpai — {tenpai.LiveWinTiles} live winning tile{(tenpai.LiveWinTiles == 1 ? "" : "s")}");
+            foreach (WaitDetail w in tenpai.Waits)
+            {
+                string pts = w.RonPoints > 0
+                    ? $"{w.TotalHan}h {w.Fu}f · {w.RonPoints:N0}"
+                    : w.TsumoPoints > 0
+                        ? $"tsumo only · {w.TotalHan}h {w.Fu}f · {w.TsumoPoints:N0}"
+                        : "no yaku";
+                ImGui.TextColored(w.RonPoints > 0 ? Styling.TextSecondary : Styling.TextMuted,
+                    $"  {Tiles.Name(w.Tile)} ({w.Remaining} left): {pts}");
+            }
+            return;
+        }
+
+        if (board.WaitAcceptance.Count > 0)
+        {
+            string waits = string.Join(" ", board.WaitAcceptance.Tiles.Select(t => $"{Tiles.Name(t.Tile)}({t.Remaining})"));
+            ImGui.TextColored(Styling.TextSecondary, $"Accepts ({board.WaitAcceptance.Count} live):");
+            ImGui.TextWrapped(waits);
+        }
+        else
+        {
+            ImGui.TextColored(Styling.TextMuted, "No live improving tiles remaining.");
+        }
     }
 
     // ---- Settings ---------------------------------------------------------
 
     private static void DrawSettings(Configuration cfg)
     {
-        bool ranked = cfg.AllowRankedAutoPlay;
-        if (ImGui.Checkbox("Auto-play on ranked tables", ref ranked))
-        {
-            cfg.AllowRankedAutoPlay = ranked;
-            cfg.Save();
-        }
-
         bool highlight = cfg.HighlightSuggestedTile;
-        if (ImGui.Checkbox("Highlight the suggested tile", ref highlight))
+        if (ImGui.Checkbox("Highlight suggested tile on board", ref highlight))
         {
             cfg.HighlightSuggestedTile = highlight;
             cfg.Save();
@@ -202,12 +384,43 @@ public sealed class MainWindow : Window, IDisposable
         {
             EnumCombo("Style", cfg.HighlightStyle, v => cfg.HighlightStyle = v);
             EnumCombo("Colour", cfg.HighlightColor, v => cfg.HighlightColor = v);
+
+            bool badge = cfg.ShowOverlayBadge;
+            if (ImGui.Checkbox("Show RIICHI / DAMA / FOLD badge", ref badge))
+            {
+                cfg.ShowOverlayBadge = badge;
+                cfg.Save();
+            }
         }
 
-        ImGui.TextColored(Styling.TextDim, "Auto-play delays (ms, random within range)");
-        DelayRange("Discard", () => cfg.TurnDelayMinMs, v => cfg.TurnDelayMinMs = v, () => cfg.TurnDelayMaxMs, v => cfg.TurnDelayMaxMs = v, cfg);
-        DelayRange("Call", () => cfg.CallDelayMinMs, v => cfg.CallDelayMinMs = v, () => cfg.CallDelayMaxMs, v => cfg.CallDelayMaxMs = v, cfg);
-        DelayRange("Results", () => cfg.ResultDelayMinMs, v => cfg.ResultDelayMinMs = v, () => cfg.ResultDelayMaxMs, v => cfg.ResultDelayMaxMs = v, cfg);
+        bool summary = cfg.ShowBoardSummary;
+        if (ImGui.Checkbox("Show table context & threats", ref summary))
+        {
+            cfg.ShowBoardSummary = summary;
+            cfg.Save();
+        }
+
+        bool alts = cfg.ShowAlternatives;
+        if (ImGui.Checkbox("Show alternative discards", ref alts))
+        {
+            cfg.ShowAlternatives = alts;
+            cfg.Save();
+        }
+
+        if (cfg.ShowAlternatives)
+        {
+            int count = cfg.AlternativeCount;
+            ImGui.SetNextItemWidth(120f * ImGui.GetIO().FontGlobalScale);
+            if (ImGui.SliderInt("Alternatives", ref count, 1, 8))
+            {
+                cfg.AlternativeCount = count;
+                cfg.Save();
+            }
+        }
+
+        ImGui.Spacing();
+        EnumCombo("Kuitan rule", cfg.KuitanOverride, v => cfg.KuitanOverride = v);
+        EnumCombo("Round wind", cfg.RoundWindOverride, v => cfg.RoundWindOverride = v);
     }
 
     private static void EnumCombo<T>(string label, T current, Action<T> set) where T : struct, Enum
@@ -228,29 +441,18 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.EndCombo();
     }
 
-    private static void DelayRange(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, Configuration cfg)
+    private static EvaluatedOption FindChosen(IReadOnlyList<EvaluatedOption> list, int tile)
     {
-        float width = 110f * ImGui.GetIO().FontGlobalScale;
-
-        int min = getMin();
-        ImGui.SetNextItemWidth(width);
-        if (ImGui.SliderInt($"##{label}_min", ref min, 0, 6000))
-        {
-            setMin(min);
-            if (getMax() < min)
-                setMax(min);
-            cfg.SaveDebounced();
-        }
-
-        ImGui.SameLine();
-        int max = getMax();
-        ImGui.SetNextItemWidth(width);
-        if (ImGui.SliderInt($"{label}##{label}_max", ref max, 0, 6000))
-        {
-            setMax(max);
-            if (getMin() > max)
-                setMin(max);
-            cfg.SaveDebounced();
-        }
+        for (int i = 0; i < list.Count; i++)
+            if (list[i].Scored.Option.Tile == tile)
+                return list[i];
+        return list[0];
     }
+
+    private static string ShantenText(int shanten) => shanten switch
+    {
+        ShantenCalculator.Complete => "complete",
+        0 => "tenpai",
+        _ => $"{shanten}-shanten",
+    };
 }

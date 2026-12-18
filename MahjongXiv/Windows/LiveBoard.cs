@@ -13,55 +13,139 @@ internal enum BoardPhase
     BetweenHands,
 }
 
+internal enum AdviceKind
+{
+    None,
+    Discard,
+    Tsumogiri,
+    Tsumo,
+    NineTerminals,
+    Call,
+    Wait,
+}
+
+internal enum CallAction
+{
+    Pass,
+    Ron,
+    Tsumo,
+    Pon,
+    Chi,
+}
+
+internal readonly record struct CallAdvice(
+    CallAction Action,
+    int OfferedTile,
+    int ConsumeA,
+    int ConsumeB,
+    int FollowUpDiscard,
+    string Reason);
+
 /// <summary>
-/// Throttled read of the live Doman Mahjong board, shared by the idle and running panels. Derives the
-/// same decision the <see cref="AutoPlayController"/> would make so the cockpit shows what the bot is about to do.
+/// Single shared, throttled observer and full-EV decision engine for the live Doman Mahjong board.
+/// Tracks discard rivers, opponent riichi pass-through genbutsu, dora, melds, and table rules so both
+/// <see cref="MainWindow"/> and <see cref="SuggestionOverlay"/> display the exact same advice.
+/// Strictly read-only: never sends game inputs.
 /// </summary>
 internal sealed class LiveBoard
 {
-    private const int CallLabelIndex = 7; // AtkValues slot holding the offered-action label in state 15
-    private const int UnreadableGraceMs = 1500; // ignore transient decode gaps (deals, animations)
-    private const int ReadIntervalMs = 300;
-    private readonly HandAnalyzer analyzer = new();
+    private const int UnreadableGraceMs = 1500;
+    private const int ReadIntervalMs = 200;
+    private const int StaleGapMs = 2000;
+
     private long lastTick;
     private long unreadableSince;
+
+    // Cross-tick tracking for offered-call tile identity and post-riichi pass-through genbutsu.
+    private readonly int[] prevRiverLens = new int[4];
+    private readonly bool[] riichiActive = new bool[4];
+    private readonly List<int>[] seatDiscardHistory = [[], [], [], []];
+    private readonly List<int>[] passThroughSafe = [[], [], [], []];
+    private readonly List<int> recentOpponentDiscards = [];
+    private bool riversSeeded;
+    private int lastDiscardTile = -1;
+    private int lastActingSeat = -1;
+    private bool sawBetweenHands;
+    private int cachedRoundWind = -1;
+
+    // Signature cache to avoid re-running the EV solver on unchanged frames.
+    private string lastSignature = string.Empty;
 
     public bool Present { get; private set; }
     public int State { get; private set; } = -1;
     public BoardPhase Phase { get; private set; } = BoardPhase.NoMatch;
 
     public bool HandRead { get; private set; }
-
-    /// <summary>Hand tiles are on screen but none decode to a known texture (persisted) — an incompatible tile design or a patch.</summary>
     public bool TilesUnreadable { get; private set; }
     public HandSnapshot Snapshot { get; private set; }
-    public HandReport Report { get; private set; } = new();
+    public BoardSnapshot? Board { get; private set; }
+    public TableRules Rules { get; private set; }
+    public EvalContext Context { get; private set; } = new();
+    public IReadOnlyList<ThreatInfo> Threats { get; private set; } = Array.Empty<ThreatInfo>();
 
-    public bool HandComplete { get; private set; }
+    public int Shanten { get; private set; } = 8;
+    public AdviceKind Advice { get; private set; } = AdviceKind.None;
+
+    /// <summary>Recommended discard tile index (0-33) when <see cref="Advice"/> is Discard or Tsumogiri, else -1.</summary>
     public int BestDiscard { get; private set; } = -1;
-    public bool RonOffered { get; private set; }
+
+    /// <summary>True when locked in own riichi and the drawn tile (slot 13) should be tsumogiri'd.</summary>
+    public bool ForceDrawnSlot { get; private set; }
+
+    public TurnDecision TurnDecision { get; private set; }
+    public KanSuggestion SelfKan { get; private set; }
+    public NineTerminalsSuggestion NineTerminals { get; private set; }
+    public CallAdvice Call { get; private set; }
+    public WinResult? TsumoWin { get; private set; }
+    public int TsumoPoints { get; private set; }
+
+    // 13-tile wait-hand state (when watching).
+    public Acceptance WaitAcceptance { get; private set; }
+    public TenpaiSummary? WaitTenpai { get; private set; }
+    public bool WaitFuriten { get; private set; }
+
+    /// <summary>Discard tracked river/riichi deltas (called when pausing or after long polling gaps).</summary>
+    public void Reset() => ResetTableState();
 
     public void Refresh()
     {
         long now = Environment.TickCount64;
         if (now - lastTick < ReadIntervalMs)
             return;
+
+        if (lastTick != 0 && now - lastTick > StaleGapMs)
+            ResetTableState();
+
         lastTick = now;
 
         Present = AddonPresent();
-        State = Present ? EmjBoardReader.ReadStateCode() : -1;
-        Phase = MapPhase(Present, State);
+        if (!Present)
+        {
+            ResetTableState();
+            return;
+        }
 
-        HandComplete = false;
-        BestDiscard = -1;
-        RonOffered = false;
+        State = EmjBoardReader.ReadStateCode();
+        Phase = MapPhase(Present, State);
+        Rules = EmjTableGuard.CurrentRules;
+
+        if (Phase == BoardPhase.BetweenHands)
+        {
+            sawBetweenHands = true;
+            cachedRoundWind = -1;
+        }
+        else if (Phase == BoardPhase.OurTurn)
+        {
+            lastDiscardTile = -1; // prevent stale opponent discard from surviving into a later call offer
+            recentOpponentDiscards.Clear();
+        }
 
         HandSnapshot snap = default;
-        bool read = Present && EmjBoardReader.TryReadHand(out snap);
+        bool read = EmjBoardReader.TryReadHand(out snap);
         HandRead = read;
         Snapshot = read ? snap : default;
 
-        bool unreadableNow = Present && !read && snap.VisibleNodes > 0;
+        bool unreadableNow = !read && snap.VisibleNodes > 0;
         if (unreadableNow)
         {
             if (unreadableSince == 0)
@@ -74,26 +158,653 @@ internal sealed class LiveBoard
             TilesUnreadable = false;
         }
 
-        if (HandRead)
+        Board = EmjBoardReader.TryReadBoard(readRoundWind: false);
+        if (Board is not null)
         {
-            Report = analyzer.Analyze(Snapshot.Counts, Snapshot.MeldCount);
-            if (Phase == BoardPhase.OurTurn)
+            TrackBoardDeltas(Board);
+
+            if (Phase != BoardPhase.BetweenHands
+                && !Rules.IsQuickMatch
+                && cachedRoundWind < 0
+                && Plugin.Cfg.RoundWindOverride == RoundWindSetting.Auto)
             {
-                HandComplete = Report.Shanten == ShantenCalculator.Complete;
-                if (!HandComplete && Report.Shape == HandShape.Discard && Report.Discards.Count > 0)
-                    BestDiscard = Report.Discards[0].Tile;
+                int foundRound = EmjBoardReader.TryReadRoundWind();
+                if (foundRound >= 0)
+                    cachedRoundWind = foundRound;
             }
         }
-        else
+
+        Threats = BuildThreats(Board);
+
+        if (!HandRead)
         {
-            Report = new HandReport();
+            ClearAdvice();
+            lastSignature = string.Empty;
+            return;
         }
+
+        IReadOnlyList<ActionOption> actions = Phase is BoardPhase.OurTurn or BoardPhase.CallOffered
+            ? EmjBoardReader.ReadActionOptions()
+            : Array.Empty<ActionOption>();
+
+        EvalContext ctx = BuildEvalContext(Snapshot, Board, Rules);
+        Context = ctx;
+
+        string sig = BuildSignature(Phase, State, Snapshot, Board, ctx, actions, Threats, lastDiscardTile);
+        if (sig == lastSignature)
+            return;
+        lastSignature = sig;
+
+        RecomputeAdvice(Snapshot, Board, ctx, actions);
+    }
+
+    private void RecomputeAdvice(
+        in HandSnapshot snap, BoardSnapshot? board, EvalContext ctx, IReadOnlyList<ActionOption> actions)
+    {
+        ClearAdvice();
+
+        int[]? seen = board?.BuildSeen(snap.Counts, snap.Melds);
+        Shanten = ShantenCalculator.Calculate(snap.Counts, snap.MeldCount);
 
         if (Phase == BoardPhase.CallOffered)
         {
-            string? label = EmjBoardReader.ReadActionLabel(CallLabelIndex);
-            RonOffered = label is not null && label.Contains("Ron", StringComparison.OrdinalIgnoreCase);
+            if (ComputeCallAdvice(snap, board, ctx, actions, seen) is { } call)
+            {
+                Advice = AdviceKind.Call;
+                Call = call;
+            }
+            return;
         }
+
+        if (Phase == BoardPhase.OurTurn)
+        {
+            int expectedConcealed = 14 - 3 * snap.MeldCount;
+            if (snap.TilesRead != expectedConcealed)
+                return;
+
+            bool afterCall = State == 28;
+            bool hasTsumoOption = HasOption(actions, "Tsumo");
+            bool hasNineOption = HasOption(actions, "Nine");
+            bool hasRiichiOption = HasOption(actions, "Riichi");
+            bool hasKanOption = HasOption(actions, "Kan");
+
+            // 1. Complete hand on self-draw: verify actual yaku (or explicit game Tsumo button) so yakuless open hands don't false-trigger.
+            if (!afterCall && Shanten == ShantenCalculator.Complete)
+            {
+                int winTile = snap.SlotTiles[13] >= 0 ? snap.SlotTiles[13] : FirstTile(snap.Counts);
+                WinResult? win = YakuCalculator.Evaluate(snap.Counts, snap.Melds, new WinContext
+                {
+                    WinTile = winTile,
+                    Tsumo = true,
+                    Riichi = board?.OwnRiichi == true,
+                    SeatWind = ctx.SeatWind,
+                    RoundWind = ctx.RoundWind,
+                    Kuitan = ctx.Kuitan,
+                    AkaCount = snap.AkaCount,
+                    DoraIndicators = ctx.DoraIndicators,
+                });
+
+                if (hasTsumoOption || win is { HasYaku: true })
+                {
+                    Advice = AdviceKind.Tsumo;
+                    TsumoWin = win;
+                    TsumoPoints = win is { HasYaku: true } ? DomanScoring.Points(win, ctx.Dealer, tsumo: true) : 0;
+                    return;
+                }
+            }
+
+            // 2. Nine terminals & honors redeal prompt.
+            if (!afterCall && hasNineOption)
+            {
+                Advice = AdviceKind.NineTerminals;
+                NineTerminals = CallPolicy.EvaluateNineTerminals(snap.Counts);
+                return;
+            }
+
+            bool ownRiichi = board?.OwnRiichi == true;
+            bool oppRiichi = Threats.Count > 0;
+
+            if (!afterCall && hasKanOption)
+                SelfKan = CallPolicy.EvaluateSelfKan(snap.Counts, snap.Melds, ctx, oppRiichi, ownRiichi, seen, drawnTile: snap.SlotTiles[13]);
+
+            // 3. Locked in own riichi: tsumogiri the drawn tile.
+            if (ownRiichi)
+            {
+                Advice = AdviceKind.Tsumogiri;
+                BestDiscard = snap.SlotTiles[13];
+                ForceDrawnSlot = BestDiscard >= 0;
+                return;
+            }
+
+            // 4. Full EV + defense + furiten + riichi/dama turn decision.
+            int? ownScore = board is not null && board.Panels.Count > MjConstants.SelfIndex
+                ? board.Panels[MjConstants.SelfIndex].Score
+                : null;
+            bool hasRiichiPoints = ownScore is null || ownScore.Value >= 1000;
+
+            TurnDecision = TurnPolicy.Decide(new TurnInput
+            {
+                Counts14 = snap.Counts,
+                Melds = snap.Melds,
+                Seen = seen,
+                Context = ctx,
+                Threats = Threats,
+                OwnRiver = board is not null ? seatDiscardHistory[MjConstants.SelfIndex] : Array.Empty<int>(),
+                RiichiAvailable = !afterCall && (hasRiichiOption || (ctx.Closed && hasRiichiPoints && ctx.RemainingDraws >= 4)),
+            });
+
+            if (TurnDecision.Discard >= 0)
+            {
+                Advice = AdviceKind.Discard;
+                BestDiscard = TurnDecision.Discard;
+            }
+
+            return;
+        }
+
+        // Watching / waiting with a 13-tile hand (13 - 3 * melds).
+        if (snap.TilesRead == 13 - 3 * snap.MeldCount)
+        {
+            Advice = AdviceKind.Wait;
+            WaitAcceptance = UkeireCalculator.Accept(snap.Counts, snap.MeldCount, seen);
+            if (WaitAcceptance.Shanten == 0)
+            {
+                WaitTenpai = DiscardEvaluator.AnalyzeTenpai(
+                    snap.Counts, snap.Melds, WaitAcceptance.Tiles, snap.AkaCount, ctx, assumeRiichi: board?.OwnRiichi == true);
+                WaitFuriten = board is not null && TurnPolicy.IsHand13Furiten(snap.Counts, snap.MeldCount, seatDiscardHistory[MjConstants.SelfIndex]);
+            }
+        }
+    }
+
+    private CallAdvice? ComputeCallAdvice(
+        in HandSnapshot snap,
+        BoardSnapshot? board,
+        EvalContext ctx,
+        IReadOnlyList<ActionOption> actions,
+        int[]? seen)
+    {
+        if (HasOption(actions, "Ron"))
+            return new CallAdvice(CallAction.Ron, lastDiscardTile, -1, -1, -1, "winning call offered");
+        if (HasOption(actions, "Tsumo"))
+            return new CallAdvice(CallAction.Tsumo, lastDiscardTile, -1, -1, -1, "winning call offered");
+
+        bool ponOffered = HasOption(actions, "Pon");
+        bool chiOffered = HasOption(actions, "Chi");
+
+        if (!ponOffered && !chiOffered)
+        {
+            if (CanRonLastDiscard(snap, board, ctx))
+                return new CallAdvice(CallAction.Ron, lastDiscardTile, -1, -1, -1, "winning hand on last discard");
+            return null;
+        }
+
+        int offeredTile = ResolveOfferedTile(snap.Counts, ponOffered, chiOffered);
+        if (offeredTile < 0 || snap.TilesRead != 13 - 3 * snap.MeldCount)
+            return new CallAdvice(CallAction.Pass, offeredTile, -1, -1, -1, "pass (discard unreadable)");
+
+        bool oppRiichi = Threats.Count > 0;
+
+        PonSuggestion pon = ponOffered
+            ? CallPolicy.EvaluatePon(snap.Counts, snap.Melds, offeredTile, ctx, oppRiichi, seen)
+            : default;
+        ChiSuggestion chi = chiOffered
+            ? CallPolicy.EvaluateChi(snap.Counts, snap.Melds, offeredTile, ctx, oppRiichi, seen)
+            : default;
+
+        bool preferPon = pon.Take && (!chi.Take
+            || pon.ResultingShanten < chi.ResultingShanten
+            || (pon.ResultingShanten == chi.ResultingShanten && pon.Value >= chi.Value));
+        if (preferPon)
+            return new CallAdvice(CallAction.Pon, offeredTile, -1, -1, pon.BestDiscard, pon.Reason);
+
+        if (chi.Take)
+            return new CallAdvice(CallAction.Chi, offeredTile, chi.ConsumeA, chi.ConsumeB, chi.BestDiscard, chi.Reason);
+
+        string passReason = ponOffered && !string.IsNullOrEmpty(pon.Reason)
+            ? $"pass ({pon.Reason})"
+            : chiOffered && !string.IsNullOrEmpty(chi.Reason)
+                ? $"pass ({chi.Reason})"
+                : "pass";
+
+        return new CallAdvice(CallAction.Pass, offeredTile, -1, -1, -1, passReason);
+    }
+
+    private int ResolveOfferedTile(int[] counts13, bool ponOffered, bool chiOffered)
+    {
+        if (lastDiscardTile >= 0 && IsLegalCall(counts13, lastDiscardTile, ponOffered, chiOffered))
+            return lastDiscardTile;
+
+        if (recentOpponentDiscards.Count == 0)
+            return -1;
+
+        // When multiple opponent rivers grew in one tick without readable seat winds (or out of turn order
+        // after a cross-table call), pick the unique candidate tile legally callable for the offered buttons.
+        int match = -1;
+        foreach (int candidate in recentOpponentDiscards)
+        {
+            if (!IsLegalCall(counts13, candidate, ponOffered, chiOffered))
+                continue;
+
+            if (match >= 0 && match != candidate)
+                return -1; // genuinely ambiguous
+            match = candidate;
+        }
+
+        return match;
+    }
+
+    private bool CanRonLastDiscard(in HandSnapshot snap, BoardSnapshot? board, EvalContext ctx)
+    {
+        if (lastDiscardTile is < 0 or >= Tiles.TypeCount)
+            return false;
+        if (snap.TilesRead != 13 - 3 * snap.MeldCount || snap.Counts[lastDiscardTile] >= 4)
+            return false;
+        if (TurnPolicy.IsHand13Furiten(snap.Counts, snap.MeldCount, seatDiscardHistory[MjConstants.SelfIndex]))
+            return false;
+
+        Span<int> counts14 = stackalloc int[Tiles.TypeCount];
+        snap.Counts.AsSpan().CopyTo(counts14);
+        counts14[lastDiscardTile]++;
+
+        WinResult? win = YakuCalculator.Evaluate(counts14, snap.Melds, new WinContext
+        {
+            WinTile = lastDiscardTile,
+            Tsumo = false,
+            Riichi = board?.OwnRiichi == true,
+            SeatWind = ctx.SeatWind,
+            RoundWind = ctx.RoundWind,
+            Kuitan = ctx.Kuitan,
+            AkaCount = snap.AkaCount,
+            DoraIndicators = ctx.DoraIndicators,
+        });
+        return win is { HasYaku: true };
+    }
+
+    private static bool IsLegalCall(int[] counts13, int tile, bool ponOffered, bool chiOffered)
+        => (ponOffered || chiOffered)
+            && (!ponOffered || CanPon(counts13, tile))
+            && (!chiOffered || CanChi(counts13, tile));
+
+    private static bool CanPon(int[] counts13, int tile)
+        => tile is >= 0 and < Tiles.TypeCount && counts13[tile] >= 2;
+
+    private static bool CanChi(int[] counts13, int tile)
+    {
+        if (!Tiles.IsNumber(tile))
+            return false;
+        int rank = Tiles.Rank(tile);
+        return (rank >= 3 && counts13[tile - 2] > 0 && counts13[tile - 1] > 0)
+            || (rank is >= 2 and <= 8 && counts13[tile - 1] > 0 && counts13[tile + 1] > 0)
+            || (rank <= 7 && counts13[tile + 1] > 0 && counts13[tile + 2] > 0);
+    }
+
+    /// <summary>Track river growth to identify the latest opponent discard and post-riichi pass-through genbutsu.</summary>
+    private void TrackBoardDeltas(BoardSnapshot board)
+    {
+        // Detect new-hand reset without false-triggering when a pon/chi removes 1 tile from one river.
+        bool handReset = false;
+        int currTotal = 0;
+        for (int i = 0; i < prevRiverLens.Length && i < board.Rivers.Count; i++)
+            currTotal += board.Rivers[i].Count;
+
+        if (riversSeeded)
+        {
+            int shrunkRivers = 0;
+            int prevTotal = 0;
+            for (int i = 0; i < prevRiverLens.Length && i < board.Rivers.Count; i++)
+            {
+                prevTotal += prevRiverLens[i];
+                if (board.Rivers[i].Count < prevRiverLens[i])
+                    shrunkRivers++;
+            }
+
+            bool clearedAfterResult = sawBetweenHands && Phase != BoardPhase.BetweenHands && currTotal <= 4;
+            handReset = clearedAfterResult
+                || shrunkRivers >= 2
+                || prevTotal - currTotal >= 3
+                || (prevTotal >= 2 && currTotal == 0);
+        }
+
+        if (handReset)
+        {
+            Array.Clear(prevRiverLens);
+            Array.Clear(riichiActive);
+            foreach (List<int> list in seatDiscardHistory)
+                list.Clear();
+            foreach (List<int> list in passThroughSafe)
+                list.Clear();
+            recentOpponentDiscards.Clear();
+            // Keep seeded on a clean new hand (<= 4 tiles) so turn-1 discards and call offers are tracked immediately.
+            riversSeeded = currTotal <= 4;
+            sawBetweenHands = false;
+            lastDiscardTile = -1;
+            lastActingSeat = -1;
+            cachedRoundWind = -1;
+        }
+
+        // Collect all seats whose rivers grew since the previous tick.
+        Span<int> growingSeats = stackalloc int[4];
+        int growingCount = 0;
+        for (int i = 0; i < prevRiverLens.Length && i < board.Rivers.Count; i++)
+        {
+            if (riversSeeded && board.Rivers[i].Count > prevRiverLens[i])
+                growingSeats[growingCount++] = i;
+        }
+
+        if (growingCount > 0)
+        {
+            recentOpponentDiscards.Clear();
+            bool ordered = OrderGrowingSeats(growingSeats[..growingCount], board);
+
+            bool selfGrew = false;
+            int oppGrowingCount = 0;
+            for (int g = 0; g < growingCount; g++)
+            {
+                int seat = growingSeats[g];
+                if (seat == MjConstants.SelfIndex)
+                    selfGrew = true;
+                else
+                    oppGrowingCount++;
+
+                IReadOnlyList<int> river = board.Rivers[seat];
+                for (int k = prevRiverLens[seat]; k < river.Count; k++)
+                {
+                    int tile = river[k];
+                    seatDiscardHistory[seat].Add(tile);
+                    if (seat != MjConstants.SelfIndex)
+                        recentOpponentDiscards.Add(tile);
+
+                    if (ordered)
+                    {
+                        lastDiscardTile = seat != MjConstants.SelfIndex ? tile : -1;
+                        lastActingSeat = seat;
+                    }
+
+                    // Any tile discarded while another seat is already in riichi becomes pass-through genbutsu for that riichi.
+                    for (int r = 0; r < riichiActive.Length; r++)
+                    {
+                        if (r != seat && riichiActive[r] && !passThroughSafe[r].Contains(tile))
+                            passThroughSafe[r].Add(tile);
+                    }
+                }
+            }
+
+            if (!ordered)
+            {
+                // Multiple rivers grew without readable seat winds: avoid picking the wrong seat's discard.
+                lastDiscardTile = selfGrew && Phase != BoardPhase.CallOffered
+                    ? -1
+                    : oppGrowingCount == 1 && recentOpponentDiscards.Count > 0
+                        ? recentOpponentDiscards[^1]
+                        : -1;
+                lastActingSeat = -1;
+            }
+        }
+
+        if (!riversSeeded)
+        {
+            for (int i = 0; i < seatDiscardHistory.Length && i < board.Rivers.Count; i++)
+            {
+                seatDiscardHistory[i].Clear();
+                seatDiscardHistory[i].AddRange(board.Rivers[i]);
+            }
+        }
+
+        for (int i = 0; i < prevRiverLens.Length && i < board.Rivers.Count; i++)
+            prevRiverLens[i] = board.Rivers[i].Count;
+
+        // Update riichi state AFTER processing this tick's river growth so the riichi declaration discard itself
+        // is already in that seat's river, and subsequent seats' discards start entering passThroughSafe.
+        for (int i = 0; i < riichiActive.Length && i < board.Panels.Count; i++)
+        {
+            bool nowRiichi = board.Panels[i].Riichi;
+            if (nowRiichi && !riichiActive[i])
+            {
+                riichiActive[i] = true;
+                passThroughSafe[i].Clear();
+            }
+            else if (!nowRiichi && riichiActive[i])
+            {
+                riichiActive[i] = false;
+                passThroughSafe[i].Clear();
+            }
+        }
+
+        riversSeeded = true;
+    }
+
+    /// <summary>
+    /// Order seats whose rivers grew in the same poll tick into chronological turn order
+    /// (East → South → West → North) starting after <see cref="lastActingSeat"/>.
+    /// Returns false when multiple seats grew and seat winds are unavailable.
+    /// </summary>
+    private bool OrderGrowingSeats(Span<int> seats, BoardSnapshot board)
+    {
+        if (seats.Length <= 1)
+            return true;
+
+        Span<int> keys = stackalloc int[seats.Length];
+        int anchorWind = lastActingSeat >= 0 && lastActingSeat < board.Panels.Count
+            ? EmjStrings.WindToIndex(board.Panels[lastActingSeat].Wind)
+            : -1;
+
+        if (anchorWind < 0)
+        {
+            // No prior acting seat yet: start from East (wind 0), placing North (3) as the virtual predecessor.
+            anchorWind = 3;
+        }
+
+        for (int i = 0; i < seats.Length; i++)
+        {
+            int seat = seats[i];
+            int wind = seat < board.Panels.Count ? EmjStrings.WindToIndex(board.Panels[seat].Wind) : -1;
+            if (wind < 0)
+                return false;
+
+            int dist = (wind - anchorWind + 4) % 4;
+            keys[i] = dist == 0 ? 4 : dist;
+        }
+
+        // Insertion sort (at most 4 elements) by forward turn distance.
+        for (int i = 1; i < seats.Length; i++)
+        {
+            int s = seats[i];
+            int k = keys[i];
+            int j = i - 1;
+            while (j >= 0 && keys[j] > k)
+            {
+                seats[j + 1] = seats[j];
+                keys[j + 1] = keys[j];
+                j--;
+            }
+            seats[j + 1] = s;
+            keys[j + 1] = k;
+        }
+
+        return true;
+    }
+
+    private List<ThreatInfo> BuildThreats(BoardSnapshot? board)
+    {
+        var list = new List<ThreatInfo>();
+        if (board is null)
+            return list;
+
+        for (int i = 0; i < board.Panels.Count && i < board.Rivers.Count; i++)
+        {
+            if (i == MjConstants.SelfIndex || !board.Panels[i].Riichi)
+                continue;
+
+            int seatWind = EmjStrings.WindToIndex(board.Panels[i].Wind);
+            list.Add(new ThreatInfo
+            {
+                River = seatDiscardHistory[i].ToArray(),
+                PassThroughSafe = passThroughSafe[i].ToArray(),
+                IsDealer = seatWind == 0,
+                SeatWind = seatWind,
+            });
+        }
+
+        return list;
+    }
+
+    private EvalContext BuildEvalContext(in HandSnapshot snap, BoardSnapshot? board, TableRules rules)
+    {
+        Configuration cfg = Plugin.Cfg;
+
+        int seatWind = board is not null && board.Panels.Count > MjConstants.SelfIndex
+            ? EmjStrings.WindToIndex(board.Panels[MjConstants.SelfIndex].Wind)
+            : -1;
+
+        int roundWind = cfg.RoundWindOverride switch
+        {
+            RoundWindSetting.East => 0,
+            RoundWindSetting.South => 1,
+            _ => cachedRoundWind >= 0
+                ? cachedRoundWind
+                : board is { RoundWind: >= 0 }
+                    ? board.RoundWind
+                    : rules.IsQuickMatch ? 0 : -1,
+        };
+
+        bool kuitan = cfg.KuitanOverride switch
+        {
+            KuitanSetting.ForceOn => true,
+            KuitanSetting.ForceOff => false,
+            _ => rules.KuitanEnabled,
+        };
+
+        bool closed = true;
+        foreach (Meld m in snap.Melds)
+        {
+            if (m.IsOpen)
+            {
+                closed = false;
+                break;
+            }
+        }
+
+        int remainingDraws = board is not null
+            ? Math.Max(0, board.EstimatedRemainingDraws - (Phase == BoardPhase.OurTurn ? 1 : 0))
+            : 35;
+
+        return new EvalContext
+        {
+            SeatWind = seatWind,
+            RoundWind = roundWind,
+            Dealer = seatWind == 0,
+            Closed = closed,
+            Kuitan = kuitan,
+            RemainingDraws = remainingDraws,
+            DoraIndicators = board?.DoraIndicators,
+            AkaByType = snap.AkaByType,
+            MeldAka = snap.MeldAka,
+        };
+    }
+
+    private static string BuildSignature(
+        BoardPhase phase,
+        int state,
+        in HandSnapshot snap,
+        BoardSnapshot? board,
+        EvalContext ctx,
+        IReadOnlyList<ActionOption> actions,
+        IReadOnlyList<ThreatInfo> threats,
+        int offeredTile)
+    {
+        var sb = new System.Text.StringBuilder(192);
+        int a5m = snap.AkaByType is { Length: > EmjTiles.RedFiveMan } ? snap.AkaByType[EmjTiles.RedFiveMan] : 0;
+        int a5p = snap.AkaByType is { Length: > EmjTiles.RedFivePin } ? snap.AkaByType[EmjTiles.RedFivePin] : 0;
+        int a5s = snap.AkaByType is { Length: > EmjTiles.RedFiveSou } ? snap.AkaByType[EmjTiles.RedFiveSou] : 0;
+
+        sb.Append((int)phase).Append(':').Append(state).Append('|')
+          .Append(snap.Notation).Append('#').Append(a5m).Append(',').Append(a5p).Append(',').Append(a5s)
+          .Append('+').Append(snap.MeldAka).Append('#').Append(snap.MeldCount).Append(ctx.Closed ? 'C' : 'O')
+          .Append('#').Append(snap.SlotTiles[13]).Append('|')
+          .Append(ctx.SeatWind).Append(',').Append(ctx.RoundWind).Append(',').Append(ctx.Kuitan ? 1 : 0)
+          .Append(',').Append(ctx.RemainingDraws).Append('|');
+
+        if (board is not null)
+        {
+            int? ownScore = board.Panels.Count > MjConstants.SelfIndex ? board.Panels[MjConstants.SelfIndex].Score : null;
+            bool canAffordRiichi = ownScore is null || ownScore.Value >= 1000;
+            sb.Append(board.OwnRiichi ? 'R' : '_').Append(canAffordRiichi ? '1' : '0').Append(':');
+            for (int i = 0; i < board.Rivers.Count; i++)
+                sb.Append(board.Rivers[i].Count).Append(',');
+            sb.Append('|');
+            foreach (int d in board.DoraIndicators)
+                sb.Append(d).Append(',');
+            sb.Append('|').Append(board.OpponentMeldTiles.Count).Append('|');
+        }
+
+        sb.Append(threats.Count).Append(':');
+        foreach (ThreatInfo t in threats)
+            sb.Append(t.River.Count).Append('+').Append(t.PassThroughSafe.Count)
+              .Append('w').Append(t.SeatWind).Append(t.IsDealer ? 'D' : 'N').Append(',');
+        sb.Append('|').Append(offeredTile).Append('|');
+
+        foreach (ActionOption o in actions)
+            sb.Append(o.Label).Append(',');
+
+        return sb.ToString();
+    }
+
+    private void ClearAdvice()
+    {
+        Advice = AdviceKind.None;
+        BestDiscard = -1;
+        ForceDrawnSlot = false;
+        TurnDecision = default;
+        SelfKan = default;
+        NineTerminals = default;
+        Call = default;
+        TsumoWin = null;
+        TsumoPoints = 0;
+        WaitAcceptance = default;
+        WaitTenpai = null;
+        WaitFuriten = false;
+    }
+
+    private void ResetTableState()
+    {
+        State = -1;
+        Phase = BoardPhase.NoMatch;
+        HandRead = false;
+        TilesUnreadable = false;
+        unreadableSince = 0;
+        Snapshot = default;
+        Board = null;
+        Threats = Array.Empty<ThreatInfo>();
+        Array.Clear(prevRiverLens);
+        Array.Clear(riichiActive);
+        foreach (List<int> list in seatDiscardHistory)
+            list.Clear();
+        foreach (List<int> list in passThroughSafe)
+            list.Clear();
+        recentOpponentDiscards.Clear();
+        riversSeeded = false;
+        sawBetweenHands = false;
+        lastDiscardTile = -1;
+        lastActingSeat = -1;
+        cachedRoundWind = -1;
+        lastSignature = string.Empty;
+        ClearAdvice();
+    }
+
+    private static bool HasOption(IReadOnlyList<ActionOption> actions, string substring)
+    {
+        foreach (ActionOption o in actions)
+            if (o.Label.Contains(substring, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    private static int FirstTile(int[] counts)
+    {
+        for (int t = 0; t < counts.Length; t++)
+            if (counts[t] > 0)
+                return t;
+        return 0;
     }
 
     private static BoardPhase MapPhase(bool present, int state)
@@ -101,10 +812,10 @@ internal sealed class LiveBoard
         if (!present)
             return BoardPhase.NoMatch;
 
-        // 6 and 30 are the same discard turn; 15 is a call decision; 2/29/32 are result / new-hand screens.
+        // 6 = after-draw, 28 = post-call discard, 30 = discard turn; 15 = call decision; 2/29/32 = result / new hand.
         return state switch
         {
-            6 or 30 => BoardPhase.OurTurn,
+            6 or 28 or 30 => BoardPhase.OurTurn,
             15 => BoardPhase.CallOffered,
             2 or 29 or 32 => BoardPhase.BetweenHands,
             _ => BoardPhase.Watching,

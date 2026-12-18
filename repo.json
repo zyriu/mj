@@ -6,9 +6,9 @@
     "AssemblyVersion": "0.2.0.0",
     "TestingAssemblyVersion": "0.2.0.0",
     "IsTestingExclusive": false,
-    "Description": "Reads Doman Mahjong, computes the best discard and call, shows a suggestion overlay, and can play for you.",
-    "Punchline": "Doman Mahjong, solved for you.",
-    "Changelog": "Rebranded to MahjongXIV. Same plugin (InternalName MahjongXIV), so existing installs update in place.",
+    "Description": "Reads Doman Mahjong tables and recommends highest-EV discards, riichi/dama, calls, and riichi defense with an optional tile highlight overlay. Strictly read-only: never sends game inputs.",
+    "Punchline": "Read-only EV & defense advisor for Doman Mahjong.",
+    "Changelog": "Converted to a strictly read-only EV & defense advisor (removed all automation/actuation); added exact han/fu scoring, smart riichi/dama, call & self-kan advice, and kabe/suji/pass-through riichi defense.",
     "RepoUrl": "https://github.com/kuchris/MahjongXIV",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
@@ -18,7 +18,7 @@
       "doman mahjong",
       "gold saucer",
       "solver",
-      "automation"
+      "advisor"
     ],
     "CategoryTags": [
       "utility"

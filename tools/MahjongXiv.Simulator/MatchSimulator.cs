@@ -58,7 +58,7 @@ internal static class MatchSimulator
 
         while (dealerships <= 4 && hands < MaxHands)
         {
-            HandOutcome outcome = HandSimulator.Play(dealer, policies, rng, pot);
+            HandOutcome outcome = HandSimulator.Play(dealer, policies, rng, pot, scores);
             hands++;
             stats.Hands++;
 

@@ -4,12 +4,11 @@ using FFXIVClientStructs.FFXIV.Component.GUI;
 namespace MahjongXiv.Core.Game;
 
 /// <summary>
-/// Logs the structure of the Emj addon so the hand/discard/meld node ids and the tile-texture
-/// child index can be re-verified against the live client. Output goes to the Dalamud log (/xllog).
+/// Read-only diagnostic dumpers for verifying the Emj/EmjL addon node ids, panel texts, river↔panel
+/// pairing, melds, and AtkValues against a live client. Output goes to the Dalamud log (/xllog).
 /// </summary>
 internal static unsafe class EmjAddonDumper
 {
-    /// <summary>Log the addon's full AtkValues array (button labels + indices) for the current popup.</summary>
     public static void DumpValues()
     {
         if (!EmjBoardReader.TryGetAddon(out AtkUnitBase* addon))
@@ -23,6 +22,12 @@ internal static unsafe class EmjAddonDumper
 
     internal static void LogValues(AtkUnitBase* addon)
     {
+        if (addon == null || addon->AtkValues == null)
+        {
+            MjLog.Warn("values: AtkValues null.");
+            return;
+        }
+
         int count = Math.Clamp((int)addon->AtkValuesCount, 0, 64);
         int state = count > 0 ? addon->AtkValues[0].Int : -1;
         MjLog.Info($"AtkValues count={addon->AtkValuesCount} state={state}:");
@@ -43,10 +48,6 @@ internal static unsafe class EmjAddonDumper
         }
     }
 
-    /// <summary>
-    /// Recursively log the whole Emj node tree with decoded tile textures, so the player's meld-group
-    /// container node ids can be read off a live dump taken with an open meld on the board.
-    /// </summary>
     public static void DumpTree()
     {
         if (!EmjBoardReader.TryGetAddon(out AtkUnitBase* addon))
@@ -55,13 +56,15 @@ internal static unsafe class EmjAddonDumper
             return;
         }
 
-        int state = addon->AtkValues != null ? addon->AtkValues[0].Int : -1;
+        int state = EmjBoardReader.ReadStateCode(addon);
         MjLog.Info($"Emj tree (state={state}, {TileSettings()}), NodeListCount={addon->UldManager.NodeListCount}:");
+        if (addon->UldManager.NodeList == null)
+            return;
+
         for (int i = 0; i < addon->UldManager.NodeListCount; i++)
             DumpNode(addon->UldManager.NodeList[i], "  ", 0);
     }
 
-    /// <summary>Current tile-appearance settings, so a tree capture can be correlated with the textures it shows.</summary>
     private static string TileSettings()
     {
         EmjModule* module = EmjModule.Instance();
@@ -82,7 +85,7 @@ internal static unsafe class EmjAddonDumper
             if (!string.IsNullOrEmpty(path))
                 extra = EmjTiles.TryFromTexturePath(path, out int tile, out bool aka)
                     ? $" tex='{path}' -> {Engine.Tiles.Name(tile)}{(aka ? " aka" : "")}"
-                    : $" tex='{path}'"; // undecoded: surfaces the real path so an alternate tile set is visible
+                    : $" tex='{path}'";
         }
 
         MjLog.Info($"{indent}id={node->NodeId} type={(int)node->Type} vis={node->IsVisible()}{extra}");
@@ -90,7 +93,7 @@ internal static unsafe class EmjAddonDumper
         if ((int)node->Type >= 1000)
         {
             AtkComponentBase* component = ((AtkComponentNode*)node)->Component;
-            if (component != null)
+            if (component != null && component->UldManager.NodeList != null)
             {
                 AtkUldManager* uld = &component->UldManager;
                 for (int i = 0; i < uld->NodeListCount; i++)
@@ -103,13 +106,6 @@ internal static unsafe class EmjAddonDumper
             DumpNode(child, indent + "  ", depth + 1);
     }
 
-    /// <summary>
-    /// Focused board survey for reverse-engineering the non-hand board elements. Logs every visible
-    /// node whose texture decodes to a tile and every visible non-empty text node, each with its
-    /// ancestor node-id chain, then a per-container tile tally. The tally makes the four discard
-    /// rivers (~6-20 tiles each), the dora indicator (1), and meld groups (3-4) easy to spot without
-    /// reading a full tree dump.
-    /// </summary>
     public static void DumpBoard()
     {
         if (!EmjBoardReader.TryGetAddon(out AtkUnitBase* addon))
@@ -118,11 +114,9 @@ internal static unsafe class EmjAddonDumper
             return;
         }
 
-        int state = addon->AtkValues != null ? addon->AtkValues[0].Int : -1;
+        int state = EmjBoardReader.ReadStateCode(addon);
         MjLog.Info($"board survey (state={state}):");
 
-        // Walk the root node only: the addon's UldManager.NodeList is flat (contains every
-        // descendant), so iterating it re-roots the walk at each node and logs duplicates.
         var tally = new Dictionary<string, int>();
         SurveyNode(addon->RootNode, string.Empty, 0, tally);
 
@@ -161,7 +155,7 @@ internal static unsafe class EmjAddonDumper
         if ((int)node->Type >= 1000)
         {
             AtkComponentBase* component = ((AtkComponentNode*)node)->Component;
-            if (component != null)
+            if (component != null && component->UldManager.NodeList != null)
             {
                 AtkUldManager* uld = &component->UldManager;
                 for (int i = 0; i < uld->NodeListCount; i++)
@@ -174,7 +168,6 @@ internal static unsafe class EmjAddonDumper
             SurveyNode(child, here, depth + 1, tally);
     }
 
-    /// <summary>First two path segments: enough to tell apart top-level containers like rivers vs hand.</summary>
     private static string ContainerKey(string path)
     {
         int first = path.IndexOf('>');
@@ -184,11 +177,6 @@ internal static unsafe class EmjAddonDumper
         return second < 0 ? path : path[..second];
     }
 
-    /// <summary>
-    /// Log the assembled <see cref="BoardSnapshot"/> the solver would act on: rivers paired with
-    /// their player panel, dora, opponent melds, and the seen-tile total. Live verification aid —
-    /// in particular for the opponent river↔panel pairing, which is inferred from node-id order.
-    /// </summary>
     public static void DumpState()
     {
         BoardSnapshot? board = EmjBoardReader.TryReadBoard();
@@ -198,7 +186,10 @@ internal static unsafe class EmjAddonDumper
             return;
         }
 
-        MjLog.Info($"board state (client language: {Plugin.ClientState.ClientLanguage}):");
+        TableRules rules = EmjTableGuard.CurrentRules;
+        string round = board.RoundWind >= 0 ? EmjStrings.WindName(board.RoundWind) : (rules.IsQuickMatch ? "East (quick)" : "unknown");
+        MjLog.Info($"board state (lang={Plugin.ClientState.ClientLanguage}, cfc={EmjTableGuard.CurrentCfc} '{rules.Label}', kuitan={rules.KuitanEnabled}, round={round}, ~{board.EstimatedRemainingDraws} draws left):");
+
         for (int i = 0; i < board.Rivers.Count; i++)
         {
             PlayerPanel panel = i < board.Panels.Count ? board.Panels[i] : default;
@@ -208,7 +199,8 @@ internal static unsafe class EmjAddonDumper
             string self = i == MjConstants.SelfIndex ? " (self)" : "";
             string riichi = panel.Riichi ? ", RIICHI" : "";
             string windNote = panel.Wind.Length == 0 ? " <wind unresolved>" : "";
-            MjLog.Info($"  [{i}]{self} {panel.Name} ({panel.Wind}, {panel.Score}{riichi}){windNote}: {river}");
+            string scoreText = panel.Score?.ToString() ?? "?";
+            MjLog.Info($"  [{i}]{self} {panel.Name} ({panel.Wind}, {scoreText}{riichi}){windNote}: {river}");
 
             if (panel.Wind.Length == 0 && i < MjConstants.PlayerPanelNodeIds.Length)
             {
@@ -232,12 +224,11 @@ internal static unsafe class EmjAddonDumper
         }
     }
 
-    /// <summary>Log the melds currently decoded from the configured container nodes (verification aid).</summary>
     public static void DumpMelds()
     {
         if (MjConstants.MeldGroupNodeIds.Length == 0)
         {
-            MjLog.Info("melds: no meld container node ids configured. Run /mj tree with an open meld and set MjConstants.MeldGroupNodeIds.");
+            MjLog.Info("melds: no meld container node ids configured.");
             return;
         }
 
@@ -246,6 +237,19 @@ internal static unsafe class EmjAddonDumper
             MjLog.Info("melds: none decoded.");
         else
             MjLog.Info($"melds ({melds.Count}): {string.Join("  ", melds)}");
+    }
+
+    public static void DumpOptions()
+    {
+        var options = EmjBoardReader.ReadActionOptions();
+        if (options.Count == 0)
+        {
+            MjLog.Info("options: no call/self-action buttons visible.");
+            return;
+        }
+
+        foreach (ActionOption o in options)
+            MjLog.Info($"  [opt {o.Option}] '{o.Label}'");
     }
 
     public static void Dump()
@@ -281,10 +285,9 @@ internal static unsafe class EmjAddonDumper
         if (component == null)
             return;
 
-        // Dump the hand-tile component's own children, then drill into the button (NodeList[0]).
         DumpUldImages(&component->UldManager, indent, "hand");
 
-        if (component->UldManager.NodeListCount > 0)
+        if (component->UldManager.NodeList != null && component->UldManager.NodeListCount > 0)
         {
             AtkResNode* button = component->UldManager.NodeList[0];
             if (button != null && (int)button->Type >= 1000)
@@ -298,7 +301,7 @@ internal static unsafe class EmjAddonDumper
 
     private static void DumpUldImages(AtkUldManager* uld, string indent, string label)
     {
-        if (uld == null)
+        if (uld == null || uld->NodeList == null)
             return;
 
         for (int i = 0; i < uld->NodeListCount; i++)

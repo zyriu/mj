@@ -7,6 +7,7 @@ internal sealed class SimPlayer
     public int[] Counts { get; } = new int[Tiles.TypeCount];
     public int[] AkaByType { get; } = new int[Tiles.TypeCount];
     public List<int> River { get; } = [];
+    public List<int> PassThroughSafe { get; } = [];
     public List<Meld> Melds { get; } = [];
     public int MeldAka;
     public bool Riichi;
@@ -19,7 +20,7 @@ internal sealed class SimPlayer
             AkaByType[TileId.Type(tileId)]++;
     }
 
-    /// <summary>Remove one copy for a discard, preferring a plain copy (mirrors the live actuator). Returns true if the red one left.</summary>
+    /// <summary>Remove one copy for a discard, preferring a plain copy. Returns true if the red one left.</summary>
     public bool RemoveForDiscard(int type)
     {
         Counts[type]--;
@@ -65,14 +66,18 @@ internal sealed record HandOutcome
 }
 
 /// <summary>
-/// Plays one hand under the bot's ruleset: riichi with ippatsu/ura, haitei/houtei, river furiten,
-/// pon calls gated by <see cref="CallPolicy"/> (chi/kan never taken, mirroring the live bot), and
-/// exhaustive-draw tenpai payments. Every seat runs the supplied policy with perfect seen-tile
-/// tracking of public information.
+/// Plays one hand under Doman Mahjong rules: exact han/fu scoring with kiriage mangan, riichi with
+/// ippatsu/ura (gated on ≥1000 points and ≥4 wall draws), haitei/houtei, river furiten, post-riichi
+/// pass-through genbutsu tracking, pon calls gated by <see cref="CallPolicy"/>, and tenpai payments.
 /// </summary>
 internal static class HandSimulator
 {
-    public static HandOutcome Play(int dealer, Func<TurnInput, TurnDecision>[] policies, Random rng, int stickPot)
+    public static HandOutcome Play(
+        int dealer,
+        Func<TurnInput, TurnDecision>[] policies,
+        Random rng,
+        int stickPot,
+        int[] currentScores)
     {
         var wall = new Wall(rng);
         var players = new SimPlayer[4];
@@ -99,10 +104,9 @@ internal static class HandSimulator
                 WinResult? result = YakuCalculator.Evaluate(
                     p.Counts, p.Melds, WinCtx(p, turn, dealer, TileId.Type(drawId), tsumo: true, lastTile: haitei, wall, extraAka: 0));
                 if (result is { HasYaku: true })
-                    return ScoreTsumo(turn, dealer, result, deltas, pot, declared, players);
+                    return ScoreTsumo(turn, dealer, result, deltas, pot, declared);
             }
 
-            // The ippatsu window closes with this draw (the tsumo check above still counted it).
             p.Ippatsu = false;
 
             int discardType;
@@ -112,15 +116,16 @@ internal static class HandSimulator
             }
             else
             {
-                TurnDecision decision = policies[turn](BuildInput(players, turn, dealer, wall));
+                bool canRiichi = currentScores[turn] + deltas[turn] >= 1000 && wall.Remaining >= 4;
+                TurnDecision decision = policies[turn](BuildInput(players, turn, dealer, wall, canRiichi));
                 if (decision.Discard < 0)
                 {
-                    discardType = TileId.Type(drawId); // defensive fallback; should not happen
+                    discardType = TileId.Type(drawId);
                 }
                 else
                 {
                     discardType = decision.Discard;
-                    if (decision.DeclareRiichi)
+                    if (decision.DeclareRiichi && canRiichi)
                     {
                         p.Riichi = true;
                         p.Ippatsu = true;
@@ -131,8 +136,6 @@ internal static class HandSimulator
                 }
             }
 
-            // A pon claims the discard, jumps the turn, and forces an immediate discard from the
-            // caller — which can itself be ronned or ponned, hence the inner loop.
             while (true)
             {
                 bool akaLeft = p.RemoveForDiscard(discardType);
@@ -159,6 +162,13 @@ internal static class HandSimulator
                     opp.Counts[discardType]--;
                 }
 
+                // Nobody ronned this discard: record it as pass-through genbutsu for every other seat already in riichi.
+                for (int s = 0; s < 4; s++)
+                {
+                    if (s != turn && players[s].Riichi && !players[s].PassThroughSafe.Contains(discardType))
+                        players[s].PassThroughSafe.Add(discardType);
+                }
+
                 int caller = FindPonCaller(players, turn, dealer, discardType, wall);
                 if (caller < 0)
                     break;
@@ -171,7 +181,7 @@ internal static class HandSimulator
                 turn = caller;
                 p = players[turn];
 
-                TurnDecision after = policies[turn](BuildInput(players, turn, dealer, wall));
+                TurnDecision after = policies[turn](BuildInput(players, turn, dealer, wall, riichiAvailable: false));
                 discardType = after.Discard >= 0 ? after.Discard : FirstHeld(p);
             }
 
@@ -181,7 +191,6 @@ internal static class HandSimulator
         return ScoreExhaustiveDraw(dealer, deltas, pot, declared, players);
     }
 
-    /// <summary>At most one seat can hold two copies of a discarded tile; returns it if its policy pons.</summary>
     private static int FindPonCaller(SimPlayer[] players, int discarder, int dealer, int discardType, Wall wall)
     {
         for (int k = 1; k < 4; k++)
@@ -196,7 +205,8 @@ internal static class HandSimulator
                 if (s != seat && players[s].Riichi)
                     anyRiichi = true;
 
-            if (CallPolicy.ShouldPon(opp.Counts, opp.Melds, discardType, EvalCtx(opp, seat, dealer, wall), anyRiichi))
+            int[] seen = BuildSeen(players, seat, wall);
+            if (CallPolicy.ShouldPon(opp.Counts, opp.Melds, discardType, EvalCtx(opp, seat, dealer, wall), anyRiichi, seen))
                 return seat;
         }
 
@@ -218,14 +228,16 @@ internal static class HandSimulator
             RoundWind = 0,
             Dealer = seat == dealer,
             Closed = p.Melds.Count == 0,
+            Kuitan = true,
+            RemainingDraws = Math.Max(1, wall.Remaining),
             DoraIndicators = new[] { wall.DoraIndicatorType },
             AkaByType = p.AkaByType,
+            MeldAka = p.MeldAka,
         };
 
-    private static TurnInput BuildInput(SimPlayer[] players, int turn, int dealer, Wall wall)
+    private static int[] BuildSeen(SimPlayer[] players, int seat, Wall wall)
     {
-        SimPlayer p = players[turn];
-
+        SimPlayer p = players[seat];
         var seen = new int[Tiles.TypeCount];
         Array.Copy(p.Counts, seen, Tiles.TypeCount);
         foreach (SimPlayer other in players)
@@ -238,11 +250,30 @@ internal static class HandSimulator
         }
 
         seen[wall.DoraIndicatorType] = Math.Min(4, seen[wall.DoraIndicatorType] + 1);
+        for (int t = 0; t < Tiles.TypeCount; t++)
+            seen[t] = Math.Min(seen[t], 4);
+        return seen;
+    }
 
-        var threats = new List<IReadOnlyList<int>>();
+    private static TurnInput BuildInput(SimPlayer[] players, int turn, int dealer, Wall wall, bool riichiAvailable)
+    {
+        SimPlayer p = players[turn];
+        int[] seen = BuildSeen(players, turn, wall);
+
+        var threats = new List<ThreatInfo>();
         for (int s = 0; s < 4; s++)
+        {
             if (s != turn && players[s].Riichi)
-                threats.Add(players[s].River);
+            {
+                threats.Add(new ThreatInfo
+                {
+                    River = players[s].River,
+                    PassThroughSafe = players[s].PassThroughSafe,
+                    IsDealer = s == dealer,
+                    SeatWind = (s - dealer + 4) % 4,
+                });
+            }
+        }
 
         return new TurnInput
         {
@@ -250,8 +281,9 @@ internal static class HandSimulator
             Melds = p.Melds,
             Seen = seen,
             Context = EvalCtx(p, turn, dealer, wall),
-            ThreatRivers = threats,
+            Threats = threats,
             OwnRiver = p.River,
+            RiichiAvailable = riichiAvailable,
         };
     }
 
@@ -267,29 +299,18 @@ internal static class HandSimulator
             Houtei = !tsumo && lastTile,
             SeatWind = (seat - dealer + 4) % 4,
             RoundWind = 0,
+            Kuitan = true,
             AkaCount = p.AkaByType.Sum() + p.MeldAka + extraAka,
             DoraIndicators = new[] { wall.DoraIndicatorType },
             UraIndicators = new[] { wall.UraIndicatorType },
         };
 
-    /// <summary>River furiten: ron is dead while any tile of the wait set sits in the player's own river.</summary>
     private static bool IsFuriten(SimPlayer p, int justAdded)
     {
         p.Counts[justAdded]--;
         try
         {
-            for (int t = 0; t < Tiles.TypeCount; t++)
-            {
-                if (p.Counts[t] >= 4)
-                    continue;
-                p.Counts[t]++;
-                bool wins = ShantenCalculator.Calculate(p.Counts, p.Melds.Count) == ShantenCalculator.Complete;
-                p.Counts[t]--;
-                if (wins && p.River.Contains(t))
-                    return true;
-            }
-
-            return false;
+            return TurnPolicy.IsHand13Furiten(p.Counts, p.Melds.Count, p.River);
         }
         finally
         {
@@ -298,17 +319,15 @@ internal static class HandSimulator
     }
 
     private static HandOutcome ScoreTsumo(
-        int winner, int dealer, WinResult result, int[] deltas, int pot, bool[] declared, SimPlayer[] players)
+        int winner, int dealer, WinResult result, int[] deltas, int pot, bool[] declared)
     {
-        int points = DomanScoring.Points(result.TotalHan, winner == dealer, result.IsYakuman);
+        TsumoSplit split = DomanScoring.TsumoPayments(result.TotalHan, result.Fu, winner == dealer, result.IsYakuman);
 
         for (int s = 0; s < 4; s++)
         {
             if (s == winner)
                 continue;
-            int share = winner == dealer
-                ? RoundUp100(points / 3)
-                : s == dealer ? RoundUp100(points / 2) : RoundUp100(points / 4);
+            int share = winner == dealer ? split.NonDealerPay : s == dealer ? split.DealerPay : split.NonDealerPay;
             deltas[s] -= share;
             deltas[winner] += share;
         }
@@ -322,14 +341,14 @@ internal static class HandSimulator
             SticksLeft = 0,
             RiichiDeclared = declared,
             WinHan = result.TotalHan,
-            WinPoints = points,
+            WinPoints = split.Total,
         };
     }
 
     private static HandOutcome ScoreRon(
         int winner, int discarder, int dealer, WinResult result, int[] deltas, int pot, bool[] declared)
     {
-        int points = DomanScoring.Points(result.TotalHan, winner == dealer, result.IsYakuman);
+        int points = DomanScoring.Points(result, winner == dealer, tsumo: false);
         deltas[winner] += points + pot * 1000;
         deltas[discarder] -= points;
         return new HandOutcome
@@ -373,6 +392,4 @@ internal static class HandSimulator
             RiichiDeclared = declared,
         };
     }
-
-    private static int RoundUp100(int points) => (points + 99) / 100 * 100;
 }

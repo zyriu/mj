@@ -32,6 +32,8 @@ internal static class Policies
                 "shape" => opts with { ShapeLookahead = kv[1] is "1" or "true" or "on" },
                 "shaperef" => opts with { ShapeReference = int.Parse(kv[1]) },
                 "tenpai" => opts with { TenpaiLookahead = kv[1] is "1" or "true" or "on" },
+                "pushfold" => opts with { SmartPushFold = kv[1] is "1" or "true" or "on" },
+                "dama" => opts with { SmartDama = kv[1] is "1" or "true" or "on" },
                 _ => throw new ArgumentException($"unknown candidate option '{kv[0]}'"),
             };
         }

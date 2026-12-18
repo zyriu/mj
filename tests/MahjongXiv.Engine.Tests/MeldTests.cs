@@ -53,6 +53,16 @@ public class MeldTests
     }
 
     [Fact]
+    public void ConcealedKan_TwoFaceUpTwoFaceDown_IsClosedKan()
+    {
+        Assert.True(Meld.TryClassify([Tile("5z"), Tile("5z")], faceDownCount: 2, out Meld meld));
+        Assert.Equal(MeldKind.Kan, meld.Kind);
+        Assert.False(meld.IsOpen);
+        Assert.Equal(4, meld.Tiles.Count);
+        Assert.All(meld.Tiles, t => Assert.Equal(Tile("5z"), t));
+    }
+
+    [Fact]
     public void OpenPon_CountsAsOneBlockForShanten()
     {
         // Concealed 11 tiles (after a pon): 123m 456m 789m + 1p tanki. One meld -> tenpai.

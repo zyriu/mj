@@ -5,13 +5,19 @@
     <IsPackable>false</IsPackable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <!-- Frozen to the original published InternalName: Dalamud keys plugin updates off
          this name, so keeping it lets every existing install update in place despite the rebrand. -->
     <AssemblyName>MahjongXIV</AssemblyName>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Linux)))'">
+  <PropertyGroup Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Linux)))' and '$(DALAMUD_HOME)' != ''">
     <DalamudLibPath>$(DALAMUD_HOME)/</DalamudLibPath>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::OSX)))'">
+    <DalamudLibPath Condition="'$(DALAMUD_HOME)' != ''">$(DALAMUD_HOME)/</DalamudLibPath>
+    <DalamudLibPath Condition="'$(DalamudLibPath)' == '' and Exists('$(HOME)/Library/Application Support/XIV on Mac/dalamud/Hooks/dev/Dalamud.dll')">$(HOME)/Library/Application Support/XIV on Mac/dalamud/Hooks/dev/</DalamudLibPath>
   </PropertyGroup>
 
   <ItemGroup>
@@ -35,12 +41,15 @@
           AfterTargets="DefaultDalamudPackagerRelease"
           Condition="'$(Configuration)' == 'Release'">
     <PropertyGroup>
-      <ZipPath>$(ProjectDir)$(OutputPath)$(AssemblyName)\latest.zip</ZipPath>
-      <IconPath>$(ProjectDir)Images\Icon.png</IconPath>
+      <ZipPath>$(ProjectDir)$(OutputPath)$(AssemblyName)/latest.zip</ZipPath>
+      <IconPath>$(ProjectDir)Images/Icon.png</IconPath>
     </PropertyGroup>
     <Exec WorkingDirectory="$(ProjectDir)"
           Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)bundle_icon.ps1&quot; -ZipPath &quot;$(ZipPath)&quot; -IconPath &quot;$(IconPath)&quot;"
-          Condition="Exists('$(ZipPath)') and Exists('$(IconPath)')" />
+          Condition="$([MSBuild]::IsOSPlatform('Windows')) and Exists('$(ZipPath)') and Exists('$(IconPath)')" />
+    <Exec WorkingDirectory="$(ProjectDir)"
+          Command="python3 &quot;$(ProjectDir)bundle_icon.py&quot; &quot;$(ZipPath)&quot; &quot;$(IconPath)&quot;"
+          Condition="!$([MSBuild]::IsOSPlatform('Windows')) and Exists('$(ZipPath)') and Exists('$(IconPath)')" />
   </Target>
 
 </Project>

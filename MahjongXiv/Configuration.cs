@@ -2,13 +2,6 @@ using Dalamud.Configuration;
 
 namespace MahjongXiv;
 
-/// <summary>What engaging the cockpit does: Auto plays the hand for you; Suggest only shows the move and leaves you to play it.</summary>
-public enum PlayMode
-{
-    Suggest,
-    Auto,
-}
-
 /// <summary>The shape the in-game discard highlight takes (see <c>SuggestionOverlay</c>).</summary>
 public enum HighlightStyle
 {
@@ -34,18 +27,33 @@ public enum HighlightColor
     White,
 }
 
+/// <summary>Override for whether open tanyao (kuitan) is enabled when evaluating hands and calls.</summary>
+public enum KuitanSetting
+{
+    /// <summary>Infer automatically from the active Duty Finder table (ContentFinderCondition).</summary>
+    Auto,
+    ForceOn,
+    ForceOff,
+}
+
+/// <summary>Override for the table round wind when evaluating yakuhai and call decisions.</summary>
+public enum RoundWindSetting
+{
+    /// <summary>Detect from the table UI (or East automatically on quick matches).</summary>
+    Auto,
+    East,
+    South,
+}
+
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
-    private const long SaveThrottleMs = 500;
-    private long lastSaveTick;
+    public int Version { get; set; } = 2;
 
-    public int Version { get; set; } = 1;
+    /// <summary>Whether live suggestions and the tile overlay are active.</summary>
+    public bool Enabled { get; set; } = true;
 
-    /// <summary>Auto plays the hand for you; Suggest only shows the recommended move and sends no inputs.</summary>
-    public PlayMode Mode { get; set; } = PlayMode.Auto;
-
-    /// <summary>In Suggest mode, paint a marker over the recommended discard tile on the live mahjong board.</summary>
+    /// <summary>Paint a marker over the recommended discard tile on the live mahjong board.</summary>
     public bool HighlightSuggestedTile { get; set; } = true;
 
     /// <summary>Which shape the in-game discard highlight uses.</summary>
@@ -54,32 +62,23 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Which colour palette the in-game discard highlight uses.</summary>
     public HighlightColor HighlightColor { get; set; } = HighlightColor.Violet;
 
-    /// <summary>
-    /// Let auto-play act at ranked tables too. Off by default: ranked play risks rating and account
-    /// against human opponents, so it must be an explicit choice. Unrecognized tables stay blocked.
-    /// </summary>
-    public bool AllowRankedAutoPlay { get; set; }
+    /// <summary>Show a compact badge (RIICHI / DAMA / FOLD) above the highlighted tile on the board.</summary>
+    public bool ShowOverlayBadge { get; set; } = true;
 
-    // Auto-play humanized timing (ms). Ranges feed AutoPlayController.DelayFor so the bot never reacts instantly.
-    public int TurnDelayMinMs { get; set; } = 700;
-    public int TurnDelayMaxMs { get; set; } = 1800;
-    public int CallDelayMinMs { get; set; } = 500;
-    public int CallDelayMaxMs { get; set; } = 1200;
-    public int ResultDelayMinMs { get; set; } = 1500;
-    public int ResultDelayMaxMs { get; set; } = 2800;
+    /// <summary>Show ranked alternative discards with EV, waits, and danger tags in the advisor window.</summary>
+    public bool ShowAlternatives { get; set; } = true;
+
+    /// <summary>Number of alternative discards to display below the primary recommendation.</summary>
+    public int AlternativeCount { get; set; } = 4;
+
+    /// <summary>Show table context (round/seat wind, kuitan, dora, remaining draws, riichi threats).</summary>
+    public bool ShowBoardSummary { get; set; } = true;
+
+    /// <summary>Open tanyao (kuitan) rule handling.</summary>
+    public KuitanSetting KuitanOverride { get; set; } = KuitanSetting.Auto;
+
+    /// <summary>Round wind detection override (useful on non-English clients in full matches).</summary>
+    public RoundWindSetting RoundWindOverride { get; set; } = RoundWindSetting.Auto;
 
     public void Save() => Plugin.PluginInterface.SavePluginConfig(this);
-
-    /// <summary>Coalesces the rapid-fire writes that sliders and drags produce into one save per throttle window.</summary>
-    public void SaveDebounced()
-    {
-        long now = Environment.TickCount64;
-        if (now - lastSaveTick < SaveThrottleMs)
-        {
-            return;
-        }
-
-        lastSaveTick = now;
-        Save();
-    }
 }

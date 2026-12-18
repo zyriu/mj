@@ -1,8 +1,8 @@
 {
     "Author": "kuchris",
     "Name": "MahjongXIV",
-    "Punchline": "Doman Mahjong, solved for you.",
-    "Description": "Reads Doman Mahjong, computes the best discard and call, shows a suggestion overlay, and can play for you.",
+    "Punchline": "Read-only EV & defense advisor for Doman Mahjong.",
+    "Description": "Reads Doman Mahjong tables and recommends highest-EV discards, riichi/dama, calls, and riichi defense with an optional tile highlight overlay. Strictly read-only: never sends game inputs.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/kuchris/MahjongXIV",
     "IconUrl": "https://raw.githubusercontent.com/kuchris/MahjongXIV/main/MahjongXiv/Images/Icon.png",
@@ -11,6 +11,6 @@
         "doman mahjong",
         "gold saucer",
         "solver",
-        "automation"
+        "advisor"
     ]
 }

@@ -2,7 +2,8 @@ namespace MahjongXiv.Engine;
 
 /// <summary>
 /// Everything about the table state, beyond the tiles themselves, that affects the value of a win.
-/// Winds are 0-3 (East..North). Dora/ura indicator lists hold the indicator tiles, not the dora.
+/// Winds are 0-3 (East..North), or -1 when unknown (round wind on a full match before read).
+/// Dora/ura indicator lists hold the indicator tiles, not the dora.
 /// </summary>
 public readonly record struct WinContext
 {
@@ -20,9 +21,14 @@ public readonly record struct WinContext
     public int SeatWind { get; init; }
     public int RoundWind { get; init; }
 
+    /// <summary>Whether open tanyao (all simples after calling) is enabled on this table.</summary>
+    public bool Kuitan { get; init; } = true;
+
     public int AkaCount { get; init; }
     public IReadOnlyList<int>? DoraIndicators { get; init; }
     public IReadOnlyList<int>? UraIndicators { get; init; }
+
+    public WinContext() { }
 }
 
 /// <summary>
@@ -38,6 +44,9 @@ public sealed class WinResult
 
     /// <summary>Dora + aka + ura han. Always 0 for a yakuman.</summary>
     public required int DoraHan { get; init; }
+
+    /// <summary>Minipoints (fu) of the winning interpretation (20/25/30/40/...). Ignored on limit hands.</summary>
+    public int Fu { get; init; } = 30;
 
     public required bool IsYakuman { get; init; }
 

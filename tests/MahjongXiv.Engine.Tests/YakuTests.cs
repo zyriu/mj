@@ -22,18 +22,35 @@ public class YakuTests
     [Fact]
     public void PinfuTsumoTanyao()
     {
-        // 234m 567m 234p 567s 88s, tsumo 7m on the 56m ryanmen
+        // 234m 567m 234p 567s 88s, tsumo 7m on the 56m ryanmen -> 20 fu
         WinResult r = Eval("234567m234p56788s", Tsumo("7m"));
         Assert.True(Has(r, Yaku.Pinfu));
         Assert.True(Has(r, Yaku.Tanyao));
         Assert.True(Has(r, Yaku.MenzenTsumo));
         Assert.Equal(3, r.YakuHanTotal);
+        Assert.Equal(20, r.Fu);
+    }
+
+    [Fact]
+    public void PinfuRon_IsThirtyFu()
+    {
+        WinResult r = Eval("234567m234p56788s", Ron("7m"));
+        Assert.True(Has(r, Yaku.Pinfu));
+        Assert.Equal(30, r.Fu);
+    }
+
+    [Fact]
+    public void ClosedRonWithTripletAndKanchan_IsFortyFu()
+    {
+        // 111m (8 fu) + 456m (kanchan 5m: +2 fu) + 234p + 567s + 88s, closed ron (+10) -> 20+10+8+2 = 40 fu
+        WinResult r = Eval("111456m234p56788s", Ron("5m") with { Riichi = true });
+        Assert.Equal(40, r.Fu);
+        Assert.Equal(1300, DomanScoring.Points(r, dealer: false));
     }
 
     [Fact]
     public void PenchanWait_DeniesPinfu_AndRonHandIsYakuless()
     {
-        // 12m + 456m 789p 234s 55s, ron 3m: penchan, terminals present, no yaku at all
         WinResult r = Eval("123456m789p23455s", Ron("3m"));
         Assert.False(Has(r, Yaku.Pinfu));
         Assert.Equal(0, r.YakuHanTotal);
@@ -51,7 +68,6 @@ public class YakuTests
     [Fact]
     public void DoubleEastWind_CountsTwice()
     {
-        // 111z triplet, seat east + round east
         WinResult r = Eval("123m456p789s11122z", Ron("2z") with { SeatWind = 0, RoundWind = 0 });
         Assert.True(Has(r, Yaku.SeatWind));
         Assert.True(Has(r, Yaku.RoundWind));
@@ -59,17 +75,42 @@ public class YakuTests
     }
 
     [Fact]
-    public void Chiitoitsu_Detected()
+    public void UnknownRoundWind_DoesNotAwardEastOrNineSou()
+    {
+        // Seat is South (1), round wind unknown (-1): triplet of East (1z) must not count as round wind.
+        WinResult r = Eval("123m456p789s11122z", Ron("2z") with { SeatWind = 1, RoundWind = -1 });
+        Assert.False(Has(r, Yaku.RoundWind));
+        Assert.False(Has(r, Yaku.SeatWind));
+        Assert.False(r.HasYaku);
+    }
+
+    [Fact]
+    public void KuitanOff_DeniesOpenTanyao_ButAllowsClosedTanyao()
+    {
+        var openMelds = new[] { new Meld(MeldKind.Pon, [Tiles.Index("3m"), Tiles.Index("3m"), Tiles.Index("3m")]) };
+        WinResult openOff = Eval("234p456p567s88s", Ron("4p") with { Kuitan = false }, openMelds);
+        WinResult openOn = Eval("234p456p567s88s", Ron("4p") with { Kuitan = true }, openMelds);
+        WinResult closedOff = Eval("333m234456p56788s", Ron("4p") with { Kuitan = false });
+
+        Assert.False(Has(openOff, Yaku.Tanyao));
+        Assert.False(openOff.HasYaku);
+        Assert.True(Has(openOn, Yaku.Tanyao));
+        Assert.True(Has(closedOff, Yaku.Tanyao));
+    }
+
+    [Fact]
+    public void Chiitoitsu_Detected_IsTwentyFiveFu()
     {
         WinResult r = Eval("1122m334455p66s77z", Ron("7z"));
         Assert.True(Has(r, Yaku.Chiitoitsu));
         Assert.Equal(2, r.YakuHanTotal);
+        Assert.Equal(25, r.Fu);
+        Assert.Equal(1600, DomanScoring.Points(r, dealer: false));
     }
 
     [Fact]
     public void RyanpeikoBeatsChiitoi()
     {
-        // 223344m 556677p 99s parses as both; ryanpeiko (3) must win over chiitoi (2)
         WinResult r = Eval("223344m556677p99s", Ron("9s"));
         Assert.True(Has(r, Yaku.Ryanpeiko));
         Assert.False(Has(r, Yaku.Chiitoitsu));
@@ -85,7 +126,6 @@ public class YakuTests
     [Fact]
     public void ToitoiSanankou_RonOnFourthTripletDoesNotCountAsConcealed()
     {
-        // 111m 222p 333s concealed; 444z completed by ron -> toitoi + sanankou, not suuankou
         WinResult r = Eval("111m222p333s44455z", Ron("4z"));
         Assert.True(Has(r, Yaku.Toitoi));
         Assert.True(Has(r, Yaku.Sanankou));
@@ -128,7 +168,6 @@ public class YakuTests
     [Fact]
     public void Chanta_WithHonors()
     {
-        // 123m 789p 999s 222z + 33z head; winds set so 2z is not yakuhai
         WinResult r = Eval("123m789p999s22233z", Ron("3z") with { SeatWind = 0, RoundWind = 0 });
         Assert.True(Has(r, Yaku.Chanta));
     }
@@ -152,7 +191,6 @@ public class YakuTests
     [Fact]
     public void Honitsu_OpenIsTwoHan()
     {
-        // open pon of 1z (not yakuhai: winds are south); concealed 234m 567m 999m + 22z
         var melds = new[] { new Meld(MeldKind.Pon, new[] { Tiles.Index("1z"), Tiles.Index("1z"), Tiles.Index("1z") }) };
         WinResult r = Eval("234567999m22z", Ron("7m") with { SeatWind = 1, RoundWind = 1 }, melds);
         Assert.True(Has(r, Yaku.Honitsu));
@@ -187,13 +225,12 @@ public class YakuTests
     [Fact]
     public void Dora_CountsCopiesAndAka()
     {
-        // indicator 4m -> dora 5m; hand holds 555m, one of them red (0m); 789p kills tanyao
         WinResult r = Eval("234055m789p23488s", Ron("4s") with
         {
             DoraIndicators = new[] { Tiles.Index("4m") },
         });
-        Assert.Equal(4, r.DoraHan); // 3 copies of 5m + 1 aka
-        Assert.Equal(0, r.YakuHanTotal); // dora alone never qualify
+        Assert.Equal(4, r.DoraHan);
+        Assert.Equal(0, r.YakuHanTotal);
         Assert.False(r.HasYaku);
     }
 
@@ -211,8 +248,8 @@ public class YakuTests
     public void DoraIndicator_WrapsWithinSuitAndHonors()
     {
         Assert.Equal(Tiles.Index("1m"), YakuCalculator.DoraFromIndicator(Tiles.Index("9m")));
-        Assert.Equal(Tiles.Index("1z"), YakuCalculator.DoraFromIndicator(Tiles.Index("4z"))); // N -> E
-        Assert.Equal(Tiles.Index("5z"), YakuCalculator.DoraFromIndicator(Tiles.Index("7z"))); // Chun -> Haku
+        Assert.Equal(Tiles.Index("1z"), YakuCalculator.DoraFromIndicator(Tiles.Index("4z")));
+        Assert.Equal(Tiles.Index("5z"), YakuCalculator.DoraFromIndicator(Tiles.Index("7z")));
     }
 
     [Fact]
@@ -225,22 +262,50 @@ public class YakuTests
 public class DomanScoringTests
 {
     [Fact]
-    public void NonDealerTable()
+    public void NonDealerTable_30FuAndLimits()
     {
-        Assert.Equal(1000, DomanScoring.Points(1, dealer: false));
-        Assert.Equal(2000, DomanScoring.Points(2, dealer: false));
-        Assert.Equal(8000, DomanScoring.Points(4, dealer: false));
-        Assert.Equal(12000, DomanScoring.Points(6, dealer: false));
-        Assert.Equal(16000, DomanScoring.Points(8, dealer: false));
-        Assert.Equal(24000, DomanScoring.Points(11, dealer: false));
-        Assert.Equal(32000, DomanScoring.Points(13, dealer: false));
+        Assert.Equal(1000, DomanScoring.Points(1, 30, dealer: false));
+        Assert.Equal(2000, DomanScoring.Points(2, 30, dealer: false));
+        Assert.Equal(3900, DomanScoring.Points(3, 30, dealer: false));
+        Assert.Equal(8000, DomanScoring.Points(4, 30, dealer: false)); // kiriage mangan
+        Assert.Equal(8000, DomanScoring.Points(3, 60, dealer: false)); // kiriage mangan
+        Assert.Equal(12000, DomanScoring.Points(6, 30, dealer: false));
+        Assert.Equal(16000, DomanScoring.Points(8, 30, dealer: false));
+        Assert.Equal(24000, DomanScoring.Points(11, 30, dealer: false));
+        Assert.Equal(32000, DomanScoring.Points(13, 30, dealer: false));
     }
 
     [Fact]
-    public void DealerGetsHalfAgain()
+    public void DealerTable_ExactRiichiRounding()
     {
-        Assert.Equal(1500, DomanScoring.Points(1, dealer: true));
-        Assert.Equal(48000, DomanScoring.Points(13, dealer: true));
+        Assert.Equal(1500, DomanScoring.Points(1, 30, dealer: true));
+        Assert.Equal(2900, DomanScoring.Points(2, 30, dealer: true));
+        Assert.Equal(5800, DomanScoring.Points(3, 30, dealer: true)); // not 5850
+        Assert.Equal(12000, DomanScoring.Points(4, 30, dealer: true));
+        Assert.Equal(48000, DomanScoring.Points(13, 30, dealer: true));
+    }
+
+    [Fact]
+    public void FortyFuAndChiitoiPayouts()
+    {
+        Assert.Equal(1300, DomanScoring.Points(1, 40, dealer: false));
+        Assert.Equal(2600, DomanScoring.Points(2, 40, dealer: false));
+        Assert.Equal(5200, DomanScoring.Points(3, 40, dealer: false));
+        Assert.Equal(1600, DomanScoring.Points(2, 25, dealer: false));
+        Assert.Equal(2400, DomanScoring.Points(2, 25, dealer: true));
+    }
+
+    [Fact]
+    public void TsumoSplits_Exact()
+    {
+        TsumoSplit pinfuTsumo = DomanScoring.TsumoPayments(2, 20, dealer: false);
+        Assert.Equal(400, pinfuTsumo.NonDealerPay);
+        Assert.Equal(700, pinfuTsumo.DealerPay);
+        Assert.Equal(1500, pinfuTsumo.Total);
+
+        TsumoSplit dealerMangan = DomanScoring.TsumoPayments(5, 30, dealer: true);
+        Assert.Equal(4000, dealerMangan.NonDealerPay);
+        Assert.Equal(12000, dealerMangan.Total);
     }
 
     [Fact]

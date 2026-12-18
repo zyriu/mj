@@ -20,9 +20,27 @@ public readonly record struct Meld(MeldKind Kind, IReadOnlyList<int> Tiles, bool
     /// a quad (four identical), or a run (three consecutive numbers of one suit).
     /// </summary>
     public static bool TryClassify(IReadOnlyList<int> tiles, out Meld meld)
+        => TryClassify(tiles, faceDownCount: 0, out meld);
+
+    /// <summary>
+    /// Classify a meld container whose face-up tiles are in <paramref name="tiles"/> alongside
+    /// <paramref name="faceDownCount"/> face-down tiles (e.g. a concealed ankan showing 2 face-up
+    /// and 2 face-down tiles).
+    /// </summary>
+    public static bool TryClassify(IReadOnlyList<int> tiles, int faceDownCount, out Meld meld)
     {
         meld = default;
-        if (tiles is null || tiles.Count is < 3 or > 4)
+        if (tiles is null)
+            return false;
+
+        if (faceDownCount == 2 && tiles.Count == 2 && tiles[0] == tiles[1])
+        {
+            int t = tiles[0];
+            meld = new Meld(MeldKind.Kan, [t, t, t, t], IsOpen: false);
+            return true;
+        }
+
+        if (faceDownCount != 0 || tiles.Count is < 3 or > 4)
             return false;
 
         var sorted = tiles.ToArray();

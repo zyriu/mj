@@ -1,7 +1,7 @@
 namespace MahjongXiv.Engine;
 
 /// <summary>
-/// Detects yaku and dora for a complete hand: concealed tiles (winning tile included) plus called
+/// Detects yaku, fu, and dora for a complete hand: concealed tiles (winning tile included) plus called
 /// melds. Evaluates every standard decomposition, seven pairs, and kokushi, and returns the
 /// highest-value interpretation. Returns null if the hand is not actually complete.
 /// </summary>
@@ -32,20 +32,22 @@ public static class YakuCalculator
 
         List<YakuHan>? best = null;
         int bestHan = -1;
+        int bestFu = 0;
         bool bestYakuman = false;
 
         if (melds.Count == 0 && ShantenCalculator.ThirteenOrphans(concealed) == ShantenCalculator.Complete)
         {
             best = new List<YakuHan> { new(Yaku.KokushiMusou, YakumanHan) };
+            bestFu = DomanScoring.DefaultFu;
             bestYakuman = true;
         }
         else
         {
             foreach (Decomposition d in HandDecomposer.Decompose(concealed))
-                Consider(EvaluateStandard(d, melds, closed, total, ctx), ref best, ref bestHan, ref bestYakuman);
+                Consider(EvaluateStandard(d, melds, closed, total, ctx), ref best, ref bestHan, ref bestFu, ref bestYakuman);
 
             if (melds.Count == 0 && ShantenCalculator.SevenPairs(concealed) == ShantenCalculator.Complete)
-                Consider(EvaluateChiitoi(total), ref best, ref bestHan, ref bestYakuman);
+                Consider(EvaluateChiitoi(total), ref best, ref bestHan, ref bestFu, ref bestYakuman);
         }
 
         if (best is null)
@@ -62,6 +64,7 @@ public static class YakuCalculator
             Yaku = best,
             YakuHanTotal = yakuHan,
             DoraHan = doraHan,
+            Fu = bestYakuman ? DomanScoring.DefaultFu : bestFu,
             IsYakuman = bestYakuman,
         };
     }
@@ -81,16 +84,25 @@ public static class YakuCalculator
     }
 
     private static void Consider(
-        (List<YakuHan> Yaku, bool Yakuman)? candidate, ref List<YakuHan>? best, ref int bestHan, ref bool bestYakuman)
+        (List<YakuHan> Yaku, int Fu, bool Yakuman)? candidate,
+        ref List<YakuHan>? best,
+        ref int bestHan,
+        ref int bestFu,
+        ref bool bestYakuman)
     {
         if (candidate is not { } c)
             return;
 
         int han = c.Yakuman ? int.MaxValue : SumHan(c.Yaku);
-        if (best is null || (c.Yakuman && !bestYakuman) || (c.Yakuman == bestYakuman && han > bestHan))
+        bool better = best is null
+            || (c.Yakuman && !bestYakuman)
+            || (c.Yakuman == bestYakuman && (han > bestHan || (han == bestHan && c.Fu > bestFu)));
+
+        if (better)
         {
             best = c.Yaku;
             bestHan = han;
+            bestFu = c.Fu;
             bestYakuman = c.Yakuman;
         }
     }
@@ -112,7 +124,7 @@ public static class YakuCalculator
         Tanki,
     }
 
-    private static (List<YakuHan> Yaku, bool Yakuman)? EvaluateStandard(
+    private static (List<YakuHan> Yaku, int Fu, bool Yakuman)? EvaluateStandard(
         Decomposition d, IReadOnlyList<Meld> melds, bool closed, int[] total, in WinContext ctx)
     {
         var blocks = new SetBlock[d.Sets.Count + melds.Count];
@@ -131,6 +143,7 @@ public static class YakuCalculator
 
         List<YakuHan>? best = null;
         int bestHan = -1;
+        int bestFu = 0;
         bool bestYakuman = false;
 
         foreach ((int blockIndex, WaitShape shape) in WaitPlacements(d, ctx.WinTile))
@@ -141,13 +154,13 @@ public static class YakuCalculator
                 blocks[blockIndex] = blocks[blockIndex] with { Concealed = false };
 
             Consider(EvaluatePlacement(blocks, d.HeadTile, melds.Count, closed, total, shape, ctx),
-                ref best, ref bestHan, ref bestYakuman);
+                ref best, ref bestHan, ref bestFu, ref bestYakuman);
 
             if (demote)
                 blocks[blockIndex] = blocks[blockIndex] with { Concealed = true };
         }
 
-        return best is null ? null : (best, bestYakuman);
+        return best is null ? null : (best, bestFu, bestYakuman);
     }
 
     private static IEnumerable<(int BlockIndex, WaitShape Shape)> WaitPlacements(Decomposition d, int win)
@@ -185,7 +198,7 @@ public static class YakuCalculator
             yield return (-2, WaitShape.Kanchan);
     }
 
-    private static (List<YakuHan> Yaku, bool Yakuman)? EvaluatePlacement(
+    private static (List<YakuHan> Yaku, int Fu, bool Yakuman)? EvaluatePlacement(
         SetBlock[] blocks, int head, int meldCount, bool closed, int[] total, WaitShape shape, in WinContext ctx)
     {
         int runCount = 0, quadCount = 0, concealedTriplets = 0, dragonTriplets = 0, windTriplets = 0;
@@ -251,14 +264,15 @@ public static class YakuCalculator
             yakuman.Add(new(Yaku.ChuurenPoutou, YakumanHan));
 
         if (yakuman.Count > 0)
-            return (yakuman, true);
+            return (yakuman, DomanScoring.DefaultFu, true);
 
         var yaku = new List<YakuHan>();
 
-        if (closed && runCount == 4 && shape == WaitShape.Ryanmen && !IsYakuhaiTile(head, ctx))
+        bool isPinfu = closed && runCount == 4 && shape == WaitShape.Ryanmen && !IsYakuhaiTile(head, ctx);
+        if (isPinfu)
             yaku.Add(new(Yaku.Pinfu, 1));
 
-        if (!anyHonor && !anyTerminal)
+        if (!anyHonor && !anyTerminal && (closed || ctx.Kuitan))
             yaku.Add(new(Yaku.Tanyao, 1));
 
         foreach (SetBlock b in blocks)
@@ -272,9 +286,9 @@ public static class YakuCalculator
                 case 33: yaku.Add(new(Yaku.Chun, 1)); break;
             }
 
-            if (b.Tile == 27 + ctx.RoundWind)
+            if (IsValidWind(ctx.RoundWind) && b.Tile == 27 + ctx.RoundWind)
                 yaku.Add(new(Yaku.RoundWind, 1));
-            if (b.Tile == 27 + ctx.SeatWind)
+            if (IsValidWind(ctx.SeatWind) && b.Tile == 27 + ctx.SeatWind)
                 yaku.Add(new(Yaku.SeatWind, 1));
         }
 
@@ -320,10 +334,53 @@ public static class YakuCalculator
                 : new YakuHan(Yaku.Chinitsu, closed ? 6 : 5));
         }
 
-        return (yaku, false);
+        int fu = CalculateFu(blocks, head, closed, isPinfu, shape, ctx);
+        return (yaku, fu, false);
     }
 
-    private static (List<YakuHan> Yaku, bool Yakuman)? EvaluateChiitoi(int[] total)
+    private static int CalculateFu(
+        SetBlock[] blocks, int head, bool closed, bool isPinfu, WaitShape shape, in WinContext ctx)
+    {
+        if (isPinfu)
+            return ctx.Tsumo ? 20 : 30;
+
+        int fu = 20;
+        if (closed && !ctx.Tsumo)
+            fu += 10;
+        else if (ctx.Tsumo)
+            fu += 2;
+
+        if (shape is WaitShape.Kanchan or WaitShape.Penchan or WaitShape.Tanki)
+            fu += 2;
+
+        if (head >= 31)
+            fu += 2;
+        if (IsValidWind(ctx.SeatWind) && head == 27 + ctx.SeatWind)
+            fu += 2;
+        if (IsValidWind(ctx.RoundWind) && head == 27 + ctx.RoundWind)
+            fu += 2;
+
+        foreach (SetBlock b in blocks)
+        {
+            if (b.Kind == BlockKind.Run)
+                continue;
+
+            int setFu = b.Kind == BlockKind.Quad ? 8 : 2;
+            if (b.Concealed)
+                setFu *= 2;
+            if (Tiles.IsTerminalOrHonor(b.Tile))
+                setFu *= 2;
+            fu += setFu;
+        }
+
+        // Open pinfu-shaped hand by ron has 0 extra fu and is promoted to the 30-fu floor.
+        if (!closed && fu == 20)
+            fu = 30;
+
+        return (fu + 9) / 10 * 10;
+    }
+
+    private static (List<YakuHan> Yaku, int Fu, bool Yakuman)? EvaluateChiitoi(int[] total)
     {
         bool allTerminalHonor = true, anyHonor = false, anyTerminal = false;
         var suits = new bool[3];
@@ -344,7 +401,7 @@ public static class YakuCalculator
         }
 
         if (allTerminalHonor && anyHonor && !anyTerminal)
-            return (new List<YakuHan> { new(Yaku.Tsuuiisou, YakumanHan) }, true);
+            return (new List<YakuHan> { new(Yaku.Tsuuiisou, YakumanHan) }, DomanScoring.DefaultFu, true);
 
         var yaku = new List<YakuHan> { new(Yaku.Chiitoitsu, 2) };
         if (!anyHonor && !anyTerminal)
@@ -356,7 +413,7 @@ public static class YakuCalculator
         if (suitCount == 1)
             yaku.Add(anyHonor ? new YakuHan(Yaku.Honitsu, 3) : new YakuHan(Yaku.Chinitsu, 6));
 
-        return (yaku, false);
+        return (yaku, 25, false);
     }
 
     private static void AddContextYaku(List<YakuHan> yaku, bool closed, in WinContext ctx)
@@ -397,8 +454,12 @@ public static class YakuCalculator
         return han;
     }
 
+    private static bool IsValidWind(int wind) => wind is >= 0 and <= 3;
+
     private static bool IsYakuhaiTile(int tile, in WinContext ctx)
-        => tile >= 31 || tile == 27 + ctx.RoundWind || tile == 27 + ctx.SeatWind;
+        => tile >= 31
+           || (IsValidWind(ctx.RoundWind) && tile == 27 + ctx.RoundWind)
+           || (IsValidWind(ctx.SeatWind) && tile == 27 + ctx.SeatWind);
 
     private static int CountDuplicateRunPairs(SetBlock[] blocks)
     {

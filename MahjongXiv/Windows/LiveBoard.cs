@@ -295,7 +295,6 @@ internal sealed class LiveBoard
 
             bool ownRiichi = board?.OwnRiichi == true;
             bool oppRiichi = AnyRiichiThreat();
-        var extras = new CallExtras { OfferedIsAka = lastDiscardIsAka, Threats = Threats };
             bool anyHardOpen = AnyHardOpenThreat();
 
             if (!afterCall && hasKanOption)
@@ -377,6 +376,7 @@ internal sealed class LiveBoard
             return new CallAdvice(CallAction.Pass, offeredTile, -1, -1, -1, "pass (discard unreadable)");
 
         bool oppRiichi = AnyRiichiThreat();
+        var extras = new CallExtras { OfferedIsAka = lastDiscardIsAka, Threats = Threats };
 
         PonSuggestion pon = ponOffered
             ? CallPolicy.EvaluatePon(snap.Counts, snap.Melds, offeredTile, ctx, oppRiichi, seen, extras)

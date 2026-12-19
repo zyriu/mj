@@ -11,12 +11,12 @@ internal static class LivePolicies
         input => ToSimTurn(TurnPolicy.Decide(input with { Options = options })),
         q =>
         {
-            PonSuggestion s = CallPolicy.EvaluatePon(q.Counts13, q.Melds, q.Tile, q.Context, q.OpponentRiichi, q.Seen);
+            PonSuggestion s = CallPolicy.EvaluatePon(q.Counts13, q.Melds, q.Tile, q.Context, q.OpponentRiichi, q.Seen, Extras(q, options));
             return new SimCall(s.Take, -1, -1, s.BestDiscard);
         },
         q =>
         {
-            ChiSuggestion s = CallPolicy.EvaluateChi(q.Counts13, q.Melds, q.Tile, q.Context, q.OpponentRiichi, q.Seen);
+            ChiSuggestion s = CallPolicy.EvaluateChi(q.Counts13, q.Melds, q.Tile, q.Context, q.OpponentRiichi, q.Seen, Extras(q, options));
             return new SimCall(s.Take, s.ConsumeA, s.ConsumeB, s.BestDiscard);
         },
         q =>
@@ -41,6 +41,9 @@ internal static class LivePolicies
 
     /// <summary>The live engine configured to play exactly like the frozen baseline.</summary>
     public static readonly SimPolicy BaselineEquivalent = Create("BaselineEquivalent", BaselineEquivalentOptions);
+
+    private static CallExtras Extras(CallQuery q, EvalOptions options)
+        => new() { OfferedIsAka = q.TileIsAka, Threats = q.Threats, Options = options };
 
     private static SimTurn ToSimTurn(TurnDecision d)
     {

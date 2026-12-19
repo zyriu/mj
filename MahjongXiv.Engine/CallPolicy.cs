@@ -19,6 +19,22 @@ public readonly record struct KanSuggestion(bool Take, int Tile, bool IsAnkan, s
 /// <summary>Recommendation for the nine-terminals-and-honors (kyuushu kyuuhai) abort prompt.</summary>
 public readonly record struct NineTerminalsSuggestion(bool Redeal, int KokushiShanten, string Reason);
 
+/// <summary>Optional inputs to <see cref="CallPolicy.EvaluatePon"/> and <see cref="CallPolicy.EvaluateChi"/> beyond the hand and context.</summary>
+public sealed record CallExtras
+{
+    /// <summary>The offered tile is a red five (the meld then holds a guaranteed dora).</summary>
+    public bool OfferedIsAka { get; init; }
+
+    /// <summary>Current riichi and open-hand threats, as the turn input carries them; null when unknown.</summary>
+    public IReadOnlyList<ThreatInfo>? Threats { get; init; }
+
+    /// <summary>Engine switches; the call flags live here.</summary>
+    public EvalOptions Options { get; init; } = EvalOptions.Default;
+
+    /// <summary>No extras: a normal five, no threat list, default options.</summary>
+    public static readonly CallExtras None = new();
+}
+
 /// <summary>
 /// Evaluates call opportunities (pon, chi, self-kan, nine-terminals redeal) under Doman Mahjong rules.
 /// Enforces kuikae legality, respects kuitan and opponent threats, avoids opening 3-4 shanten 1,000-pt
@@ -26,13 +42,18 @@ public readonly record struct NineTerminalsSuggestion(bool Redeal, int KokushiSh
 /// </summary>
 public static class CallPolicy
 {
+    /// <summary>Whether to pon <paramref name="tile"/>; shorthand for <see cref="EvaluatePon"/>.<c>Take</c>.</summary>
     public static bool ShouldPon(
-        ReadOnlySpan<int> counts13, IReadOnlyList<Meld>? melds, int tile, EvalContext ctx, bool opponentRiichi, int[]? seen = null)
-        => EvaluatePon(counts13, melds, tile, ctx, opponentRiichi, seen).Take;
+        ReadOnlySpan<int> counts13, IReadOnlyList<Meld>? melds, int tile, EvalContext ctx, bool opponentRiichi, int[]? seen = null,
+        CallExtras? extras = null)
+        => EvaluatePon(counts13, melds, tile, ctx, opponentRiichi, seen, extras).Take;
 
+    /// <summary>Evaluate whether to pon an opponent's discard <paramref name="tile"/> and which tile to cut afterwards.</summary>
     public static PonSuggestion EvaluatePon(
-        ReadOnlySpan<int> counts13, IReadOnlyList<Meld>? melds, int tile, EvalContext ctx, bool opponentRiichi, int[]? seen = null)
+        ReadOnlySpan<int> counts13, IReadOnlyList<Meld>? melds, int tile, EvalContext ctx, bool opponentRiichi, int[]? seen = null,
+        CallExtras? extras = null)
     {
+        extras ??= CallExtras.None;
         if (tile < 0 || tile >= Tiles.TypeCount || counts13[tile] < 2 || opponentRiichi)
             return new PonSuggestion(false, -1, 8, opponentRiichi ? "avoid opening into riichi" : "cannot pon");
 
@@ -121,8 +142,10 @@ public static class CallPolicy
     /// may be immediately discarded).
     /// </summary>
     public static ChiSuggestion EvaluateChi(
-        ReadOnlySpan<int> counts13, IReadOnlyList<Meld>? melds, int tile, EvalContext ctx, bool opponentRiichi, int[]? seen = null)
+        ReadOnlySpan<int> counts13, IReadOnlyList<Meld>? melds, int tile, EvalContext ctx, bool opponentRiichi, int[]? seen = null,
+        CallExtras? extras = null)
     {
+        extras ??= CallExtras.None;
         if (opponentRiichi || !Tiles.IsNumber(tile))
             return new ChiSuggestion(false, -1, -1, -1, 8, opponentRiichi ? "avoid opening into riichi" : "cannot chi");
 

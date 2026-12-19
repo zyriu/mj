@@ -295,6 +295,7 @@ internal sealed class LiveBoard
 
             bool ownRiichi = board?.OwnRiichi == true;
             bool oppRiichi = AnyRiichiThreat();
+        var extras = new CallExtras { OfferedIsAka = lastDiscardIsAka, Threats = Threats };
             bool anyHardOpen = AnyHardOpenThreat();
 
             if (!afterCall && hasKanOption)
@@ -378,10 +379,10 @@ internal sealed class LiveBoard
         bool oppRiichi = AnyRiichiThreat();
 
         PonSuggestion pon = ponOffered
-            ? CallPolicy.EvaluatePon(snap.Counts, snap.Melds, offeredTile, ctx, oppRiichi, seen)
+            ? CallPolicy.EvaluatePon(snap.Counts, snap.Melds, offeredTile, ctx, oppRiichi, seen, extras)
             : default;
         ChiSuggestion chi = chiOffered
-            ? CallPolicy.EvaluateChi(snap.Counts, snap.Melds, offeredTile, ctx, oppRiichi, seen)
+            ? CallPolicy.EvaluateChi(snap.Counts, snap.Melds, offeredTile, ctx, oppRiichi, seen, extras)
             : default;
 
         bool preferPon = pon.Take && (!chi.Take

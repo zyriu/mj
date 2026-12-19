@@ -143,6 +143,11 @@ public sealed record EvalOptions
         PlacementEv = false,
         PlacementRiichi = false,
         OneShantenPushEv = false,
+        CallToitoi = false,
+        CallLoose = false,
+        CallKeiten = false,
+        CallThreatAware = false,
+        CallPlacement = false,
     };
 
     /// <summary>
@@ -186,6 +191,21 @@ public sealed record EvalOptions
 
     /// <summary>At 1-shanten against a hard threat, push or fold by expected placement utility instead of a fixed point cutoff.</summary>
     public bool OneShantenPushEv { get; init; } = true;
+
+    /// <summary>Allow a pon toward toitoi when no other open-yaku route applies (no chi melds, toitoi distance at most 1, some value).</summary>
+    public bool CallToitoi { get; init; }
+
+    /// <summary>Looser speed thresholds for yakuhai calls and kuitan dora requirements.</summary>
+    public bool CallLoose { get; init; }
+
+    /// <summary>Call for tenpai near the exhaustive draw (keiten), even without a yaku and against a riichi when a safe cut exists.</summary>
+    public bool CallKeiten { get; init; }
+
+    /// <summary>Allow high-value tenpai calls with a genbutsu cut into a riichi, and decline calls whose follow-up cut is dangerous against a hard open threat.</summary>
+    public bool CallThreatAware { get; init; }
+
+    /// <summary>Placement-aware calling: speed up a late-match lead and skip all-last calls whose win would not improve placement.</summary>
+    public bool CallPlacement { get; init; }
 }
 
 /// <summary>

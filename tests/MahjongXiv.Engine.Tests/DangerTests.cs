@@ -131,4 +131,94 @@ public class DangerTests
 
         Assert.True(dl.ExpectedLoss > nd.ExpectedLoss);
     }
+
+    [Fact]
+    public void FullSujiMiddle_IsSaferThanSuji37_AndSaferThanTwoLiveYakuhai()
+    {
+        var seen = new int[Tiles.TypeCount];
+        seen[Tiles.Index("5z")] = 2; // 2 unseen white dragons -> 2-live yakuhai
+        var threat = new[] { new ThreatInfo { River = CountsToList(Tiles.ParseCounts("28m6p")), SeatWind = 0 } };
+
+        DangerAssessment fullSuji5m = DangerCalculator.Assess(Tiles.Index("5m"), threat, seen);
+        DangerAssessment suji3p = DangerCalculator.Assess(Tiles.Index("3p"), threat, seen);
+        DangerAssessment twoLiveYakuhai = DangerCalculator.Assess(Tiles.Index("5z"), threat, seen);
+
+        Assert.True(fullSuji5m.DealInProbability < suji3p.DealInProbability);
+        Assert.True(fullSuji5m.Score < twoLiveYakuhai.Score);
+    }
+
+    [Fact]
+    public void RemainingSuji_LateGameConcentratesLiveTileDanger()
+    {
+        var seen = new int[Tiles.TypeCount];
+        var early = new[] { new ThreatInfo { River = CountsToList(Tiles.ParseCounts("9s")) } };
+        // Many suji already passed: 147m, 258m, 369m, 147p, 258p, 147s, 258s (only a few suji left!)
+        var late = new[] { new ThreatInfo { River = CountsToList(Tiles.ParseCounts("456m45p45s")) } };
+
+        DangerAssessment early6s = DangerCalculator.Assess(Tiles.Index("6s"), early, seen);
+        DangerAssessment late6s = DangerCalculator.Assess(Tiles.Index("6s"), late, seen);
+
+        Assert.True(late6s.DealInProbability > early6s.DealInProbability * 1.4);
+    }
+
+    [Fact]
+    public void DoraAndIppatsu_IncreaseExpectedLoss()
+    {
+        var seen = new int[Tiles.TypeCount];
+        var normal = new[] { new ThreatInfo { River = CountsToList(Tiles.ParseCounts("9s")), IsIppatsuTurn = false } };
+        var ippatsu = new[] { new ThreatInfo { River = CountsToList(Tiles.ParseCounts("9s")), IsIppatsuTurn = true } };
+
+        DangerAssessment plain = DangerCalculator.Assess(Tiles.Index("5m"), normal, seen);
+        DangerAssessment dora = DangerCalculator.Assess(Tiles.Index("5m"), normal, seen, doraIndicators: [Tiles.Index("4m")]);
+        DangerAssessment ippatsuDora = DangerCalculator.Assess(Tiles.Index("5m"), ippatsu, seen, doraIndicators: [Tiles.Index("4m")]);
+
+        Assert.True(dora.ExpectedLoss > plain.ExpectedLoss * 1.5);
+        Assert.True(ippatsuDora.ExpectedLoss > dora.ExpectedLoss * 1.2);
+    }
+
+    [Fact]
+    public void PassThroughGenbutsu_TaggedSeparatelyFromRiverGenbutsu()
+    {
+        var threats = new[]
+        {
+            new ThreatInfo
+            {
+                River = [Tiles.Index("9s")],
+                PassThroughSafe = [Tiles.Index("4m")],
+            },
+        };
+        var seen = new int[Tiles.TypeCount];
+
+        DangerAssessment river = DangerCalculator.Assess(Tiles.Index("9s"), threats, seen);
+        DangerAssessment passThrough = DangerCalculator.Assess(Tiles.Index("4m"), threats, seen);
+
+        Assert.Equal(0, river.Score);
+        Assert.Equal("Genbutsu", river.Tag);
+        Assert.Equal(0, passThrough.Score);
+        Assert.Equal("Pass-through", passThrough.Tag);
+    }
+
+    [Fact]
+    public void OpenHandFlushThreat_FlagsFlushSuitHighAndOffSuitLow()
+    {
+        var seen = new int[Tiles.TypeCount];
+        // Opponent opened 2 pinzu melds (234p, 678p) and discarded only manzu/souzu -> obvious pinzu flush.
+        var flushThreat = new[]
+        {
+            new ThreatInfo
+            {
+                IsRiichi = false,
+                OpenMeldCount = 2,
+                MeldTiles = [Tiles.Index("2p"), Tiles.Index("3p"), Tiles.Index("4p"), Tiles.Index("6p"), Tiles.Index("7p"), Tiles.Index("8p")],
+                River = CountsToList(Tiles.ParseCounts("1358m2479s")),
+            },
+        };
+
+        DangerAssessment onSuit = DangerCalculator.Assess(Tiles.Index("5p"), flushThreat, seen, remainingDraws: 26);
+        DangerAssessment offSuit = DangerCalculator.Assess(Tiles.Index("5m"), flushThreat, seen, remainingDraws: 26);
+
+        Assert.True(flushThreat[0].IsHardThreat);
+        Assert.True(onSuit.ExpectedLoss > offSuit.ExpectedLoss * 5.0);
+        Assert.Contains("Flush", onSuit.Tag);
+    }
 }

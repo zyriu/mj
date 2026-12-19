@@ -230,4 +230,79 @@ public class TurnPolicyTests
         Assert.False(dec.DeclareRiichi);
         Assert.Equal(Tiles.Index("5m"), dec.Discard);
     }
+
+    [Fact]
+    public void ChasingRiichi_SafeCutOnWeakBadWait_StaysDamaInsteadOfSuicideLock()
+    {
+        // 234m 567p 789s 24s 55z + 1z (cutting genbutsu 1z reaches 3s kanchan tenpai, 1-han yakuless dama vs Dealer Riichi).
+        // Must cut safe 1z without locking into a suicidal chasing riichi on a weak kanchan into Dealer Riichi.
+        int[] counts14 = Tiles.ParseCounts("234m567p24789s155z");
+        var threat = new ThreatInfo
+        {
+            River = [Tiles.Index("1z"), Tiles.Index("9p"), Tiles.Index("1m")],
+            IsRiichi = true,
+            IsDealer = true,
+            IsIppatsuTurn = true,
+        };
+
+        TurnDecision dec = TurnPolicy.Decide(new TurnInput
+        {
+            Counts14 = counts14,
+            Context = new EvalContext { Closed = true, SeatWind = 1, RoundWind = 0, RemainingDraws = 32 },
+            Threats = [threat],
+            RiichiAvailable = true,
+        });
+
+        Assert.Equal(Tiles.Index("1z"), dec.Discard);
+        Assert.False(dec.DeclareRiichi);
+    }
+
+    [Fact]
+    public void AllLastFirstPlace_KeepsDamaWithYakuToProtectLead()
+    {
+        // Closed tanyao pinfu ryanmen tenpai (234567m 234p 56s 88s + 1z) in All-Last 1st place up 8,000 pts.
+        int[] counts14 = Tiles.ParseCounts("234567m234p5688s1z");
+        TurnDecision dec = TurnPolicy.Decide(new TurnInput
+        {
+            Counts14 = counts14,
+            Context = new EvalContext
+            {
+                Closed = true,
+                RemainingDraws = 34,
+                IsQuickMatch = true,
+                RoundNumber = 3,
+                OwnScore = 34000,
+                AllScores = [34000, 26000, 22000, 18000],
+            },
+            RiichiAvailable = true,
+        });
+
+        Assert.Equal(Tiles.Index("1z"), dec.Discard);
+        Assert.False(dec.DeclareRiichi);
+        Assert.True(dec.IsDama);
+    }
+
+    [Fact]
+    public void HardOpenFlushThreat_FoldsTwoShantenHand()
+    {
+        // 2-shanten junk hand facing an obvious 2-meld pinzu flush opponent whose river has 1z genbutsu.
+        int[] counts14 = Tiles.ParseCounts("137m458p249s1367z2m");
+        var flushThreat = new ThreatInfo
+        {
+            IsRiichi = false,
+            OpenMeldCount = 2,
+            MeldTiles = [Tiles.Index("2p"), Tiles.Index("3p"), Tiles.Index("4p"), Tiles.Index("6p"), Tiles.Index("7p"), Tiles.Index("8p")],
+            River = [Tiles.Index("1z"), Tiles.Index("1m"), Tiles.Index("8m"), Tiles.Index("2s"), Tiles.Index("9s")],
+        };
+
+        TurnDecision dec = TurnPolicy.Decide(new TurnInput
+        {
+            Counts14 = counts14,
+            Context = new EvalContext { Closed = true, SeatWind = 1, RoundWind = 0, RemainingDraws = 26 },
+            Threats = [flushThreat],
+        });
+
+        Assert.True(dec.IsFold);
+        Assert.Equal(Tiles.Index("1z"), dec.Discard);
+    }
 }

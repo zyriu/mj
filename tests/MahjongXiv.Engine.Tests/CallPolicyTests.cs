@@ -217,4 +217,60 @@ public class CallPolicyTests
         Assert.False(goodKakan.IsAnkan);
         Assert.Equal(Tiles.Index("3m"), goodKakan.Tile);
     }
+
+    [Fact]
+    public void Chi_EnforcesKuikae_NeverRecommendsSwapDiscard()
+    {
+        // 555z secured yakuhai, 456m 234p 789s 1m (13 tiles, 1-shanten? Wait: 456m + 7m -> chi 4m with 56m cannot cut 4m or 7m).
+        // Hand: 2345m 56p 789s 555z 1p (13 tiles). Calling chi on 1m with 23m must forbid cutting 1m and 4m (kuikae!).
+        int[] counts = Tiles.ParseCounts("2345m156p789s555z");
+        var ctx = new EvalContext { SeatWind = 1, RoundWind = 0, RemainingDraws = 30 };
+        ChiSuggestion chi = CallPolicy.EvaluateChi(counts, null, Tiles.Index("1m"), ctx, opponentRiichi: false);
+
+        if (chi.Take)
+        {
+            Assert.NotEqual(Tiles.Index("1m"), chi.BestDiscard);
+            Assert.NotEqual(Tiles.Index("4m"), chi.BestDiscard);
+        }
+    }
+
+    [Fact]
+    public void SelfKan_DeclinesAnkanAtTwoOrThreeShanten_AndKakanAtOneShanten()
+    {
+        var ctx = new EvalContext { RemainingDraws = 40 };
+
+        // 2-shanten hand with 4 copies of 1z: must NOT ankan (do not feed free kandora while 2+ shanten!).
+        int[] twoShanten = Tiles.ParseCounts("137m249p57s1111z45z");
+        KanSuggestion ankan2 = CallPolicy.EvaluateSelfKan(twoShanten, null, ctx, opponentRiichi: false, ownRiichi: false);
+        Assert.False(ankan2.Take);
+
+        // 1-shanten hand with open 3m pon and 4th 3m in hand: must NOT kakan (avoid chankan & kandora before tenpai!).
+        var openPon = new[] { new Meld(MeldKind.Pon, [Tiles.Index("3m"), Tiles.Index("3m"), Tiles.Index("3m")]) };
+        int[] oneShanten = Tiles.ParseCounts("378m24p567s44z");
+        KanSuggestion kakan1 = CallPolicy.EvaluateSelfKan(oneShanten, openPon, ctx with { Closed = false }, opponentRiichi: false, ownRiichi: false);
+        Assert.False(kakan1.Take);
+    }
+
+    [Fact]
+    public void YakuhaiPon_DeclinesFourShantenZeroDoraJunk()
+    {
+        // 4-shanten garbage hand with 0 dora and a 5z pair -> do not lock into a 3-shanten 1,000-pt open hand.
+        int[] junk = Tiles.ParseCounts("148m269p159s2355z");
+        var ctx = new EvalContext { SeatWind = 1, RoundWind = 0, RemainingDraws = 50 };
+        Assert.False(CallPolicy.ShouldPon(junk, null, Tiles.Index("5z"), ctx, opponentRiichi: false));
+    }
+
+    [Fact]
+    public void AtozukeChi_TakenToTenpaiWithLiveYakuhaiPairAndDora()
+    {
+        // 55z live white dragon pair + 23m + 456p + 789s + 88s + 1p (13 tiles, 1-shanten, 1 dora 7s via indicator 6s).
+        // Chi 4m with 23m -> cut 1p -> bakku tenpai waiting on 5z (white dragon) / 8s.
+        int[] counts = Tiles.ParseCounts("23m1456p78988s55z");
+        var ctx = new EvalContext { SeatWind = 1, RoundWind = 0, DoraIndicators = [Tiles.Index("6s")], RemainingDraws = 30 };
+        ChiSuggestion chi = CallPolicy.EvaluateChi(counts, null, Tiles.Index("4m"), ctx, opponentRiichi: false);
+
+        Assert.True(chi.Take);
+        Assert.Equal(0, chi.ResultingShanten);
+        Assert.Equal(Tiles.Index("1p"), chi.BestDiscard);
+    }
 }

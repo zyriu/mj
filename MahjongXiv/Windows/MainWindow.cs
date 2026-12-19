@@ -106,19 +106,20 @@ public sealed class MainWindow : Window, IDisposable
         string kuitan = ctx.Kuitan ? "Kuitan ON" : "No Kuitan";
         ImGui.TextColored(Styling.TextDim, $"{board.Rules.Label} · {round} · Seat {seat} · {kuitan} · ~{ctx.RemainingDraws} left");
 
+        string threatBanner = BuildThreatBanner(board.Threats);
         if (board.Board is { DoraIndicators.Count: > 0 } b)
         {
             string doraTiles = string.Join(" ", b.DoraIndicators.Select(t => Tiles.Name(YakuCalculator.DoraFromIndicator(t))));
             ImGui.TextColored(Styling.TextSecondary, $"Dora: {doraTiles}");
-            if (board.Threats.Count > 0)
+            if (!string.IsNullOrEmpty(threatBanner))
             {
                 ImGui.SameLine();
-                ImGui.TextColored(Styling.AccentAmber, $"   ⚠ {board.Threats.Count} Riichi threat{(board.Threats.Count > 1 ? "s" : "")}");
+                ImGui.TextColored(Styling.AccentAmber, $"   ⚠ {threatBanner}");
             }
         }
-        else if (board.Threats.Count > 0)
+        else if (!string.IsNullOrEmpty(threatBanner))
         {
-            ImGui.TextColored(Styling.AccentAmber, $"⚠ {board.Threats.Count} Riichi threat{(board.Threats.Count > 1 ? "s" : "")}");
+            ImGui.TextColored(Styling.AccentAmber, $"⚠ {threatBanner}");
         }
 
         ImGui.Spacing();
@@ -447,6 +448,30 @@ public sealed class MainWindow : Window, IDisposable
             if (list[i].Scored.Option.Tile == tile)
                 return list[i];
         return list[0];
+    }
+
+    private static string BuildThreatBanner(IReadOnlyList<ThreatInfo> threats)
+    {
+        if (threats.Count == 0)
+            return string.Empty;
+
+        int riichi = 0, openHard = 0, openSoft = 0;
+        for (int i = 0; i < threats.Count; i++)
+        {
+            if (threats[i].IsRiichi) riichi++;
+            else if (threats[i].IsHardThreat) openHard++;
+            else openSoft++;
+        }
+
+        var parts = new List<string>(2);
+        if (riichi > 0)
+            parts.Add($"{riichi} Riichi");
+        if (openHard > 0)
+            parts.Add($"{openHard} Open threat{(openHard > 1 ? "s" : "")}");
+        else if (openSoft > 0 && riichi == 0)
+            parts.Add($"{openSoft} Open");
+
+        return string.Join(" · ", parts);
     }
 
     private static string ShantenText(int shanten) => shanten switch

@@ -1,6 +1,6 @@
 namespace MahjongXiv.Engine;
 
-/// <summary>Table context the value ranking needs beyond the tiles: winds, dealer, rules, dora, held aka, wall depth.</summary>
+/// <summary>Table context the value ranking needs beyond the tiles: winds, dealer, rules, dora, held aka, wall depth, and match scores.</summary>
 public sealed record EvalContext
 {
     public int SeatWind { get; init; }
@@ -24,6 +24,69 @@ public sealed record EvalContext
 
     /// <summary>Whether riichi can legally be declared on this turn (points and wall permitting).</summary>
     public bool CanRiichi { get; init; } = true;
+
+    /// <summary>Local player's current point stack.</summary>
+    public int OwnScore { get; init; } = 25000;
+
+    /// <summary>All four players' current scores (index 0 = self, or any order containing OwnScore), if available.</summary>
+    public IReadOnlyList<int>? AllScores { get; init; }
+
+    /// <summary>Zero-based dealership index in the match (0..3 = East 1..4, 4..7 = South 1..4), or -1 if unknown.</summary>
+    public int RoundNumber { get; init; } = -1;
+
+    /// <summary>True for East-only quick matches (4 dealerships); false for full hanchan (8 dealerships).</summary>
+    public bool IsQuickMatch { get; init; }
+
+    /// <summary>Current honba counter (+300 pts per win).</summary>
+    public int Honba { get; init; }
+
+    /// <summary>Unclaimed 1,000-point riichi sticks currently on the table.</summary>
+    public int RiichiSticks { get; init; }
+
+    /// <summary>True during the final dealership of the match (East 4 on quick, South 4 on hanchan).</summary>
+    public bool IsAllLast => RoundNumber >= 0 && (IsQuickMatch ? RoundNumber >= 3 : RoundNumber >= 7);
+
+    /// <summary>True in the second half of the match where placement preservation starts dominating raw points.</summary>
+    public bool IsLateMatch => RoundNumber >= 0 && (IsQuickMatch ? RoundNumber >= 2 : RoundNumber >= 5);
+
+    /// <summary>Current placement (1 = first .. 4 = last), or 0 when scores are unavailable.</summary>
+    public int Placement()
+    {
+        if (AllScores is not { Count: 4 })
+            return 0;
+
+        int better = 0;
+        for (int i = 1; i < 4; i++)
+            if (AllScores[i] > OwnScore)
+                better++;
+        return better + 1;
+    }
+
+    /// <summary>Point margin over the highest opponent (positive when in 1st place; negative when trailing 1st).</summary>
+    public int MarginToLeader()
+    {
+        if (AllScores is not { Count: 4 })
+            return 0;
+
+        int maxOpp = int.MinValue;
+        for (int i = 1; i < 4; i++)
+            if (AllScores[i] > maxOpp)
+                maxOpp = AllScores[i];
+        return OwnScore - maxOpp;
+    }
+
+    /// <summary>Points needed to overtake the next seat above us (0 if already 1st or unknown).</summary>
+    public int GapToNextRankAbove()
+    {
+        if (AllScores is not { Count: 4 })
+            return 0;
+
+        int minAbove = int.MaxValue;
+        for (int i = 1; i < 4; i++)
+            if (AllScores[i] > OwnScore && AllScores[i] < minAbove)
+                minAbove = AllScores[i];
+        return minAbove == int.MaxValue ? 0 : minAbove - OwnScore;
+    }
 }
 
 /// <summary>Detailed scoring breakdown for a single winning tile of a tenpai hand.</summary>
@@ -70,6 +133,10 @@ public sealed record EvalOptions
         TenpaiLookahead = false,
         SmartPushFold = false,
         SmartDama = false,
+        OpenHandDefense = false,
+        ShantenBack = false,
+        Sakigiri = false,
+        ScoreAwareness = false,
     };
 
     /// <summary>
@@ -78,40 +145,58 @@ public sealed record EvalOptions
     /// </summary>
     public bool ShapeLookahead { get; init; } = true;
 
-    /// <summary>The follow-up acceptance that counts as "average": a draw leading to this much scores like one plain ukeire tile.</summary>
+    /// <summary>Follow-up acceptance reference at 1-shanten -> tenpai (higher shanten scales automatically).</summary>
     public int ShapeReference { get; init; } = 6;
 
     /// <summary>
-    /// At 1-shanten, value each discard by Σ over accepted draws of live copies × the exact tenpai EV
+    /// At 1-shanten, value each discard by Σ over accepted draws of live copies × expected tenpai EV
     /// of the best follow-up discard.
     /// </summary>
     public bool TenpaiLookahead { get; init; } = true;
 
-    /// <summary>Use expected win value vs deal-in loss for push/fold decisions against riichi threats.</summary>
+    /// <summary>Use expected win value vs deal-in loss for push/fold decisions against threats.</summary>
     public bool SmartPushFold { get; init; } = true;
 
-    /// <summary>Keep dama on high-value closed tenpai hands (yakuman, haneman+, narrow/late mangan) when EV-positive.</summary>
+    /// <summary>Keep dama on high-value or narrow/late/lead-protecting closed tenpai hands when EV-positive.</summary>
     public bool SmartDama { get; init; } = true;
+
+    /// <summary>Respect non-riichi open-hand (furo) threats in push/fold and discard danger scoring.</summary>
+    public bool OpenHandDefense { get; init; } = true;
+
+    /// <summary>Allow staying 1-shanten over a dead/furiten/1-tile tenpai, and escape slow chiitoi traps.</summary>
+    public bool ShantenBack { get; init; } = true;
+
+    /// <summary>Lightly prefer keeping safe tiles and cutting isolated dangerous middle tiles when far from tenpai late.</summary>
+    public bool Sakigiri { get; init; } = true;
+
+    /// <summary>Adjust push/fold, riichi/dama, and calling based on match score, placement, and All-Last state.</summary>
+    public bool ScoreAwareness { get; init; } = true;
 }
 
 /// <summary>
 /// Ranks discards by shanten and expected value. At tenpai, computes exact fu/han EV across live waits
-/// (blending ron and tsumo, and separately evaluating dama vs riichi for closed hands). At 1-shanten,
-/// looks one draw ahead to exact tenpai EV (including red-five retention through the follow-up cut).
-/// Further out, combines two-step shape acceptance with held dora, aka, and yakuhai pairs.
+/// (including expected ura-dora/ippatsu for closed riichi and concave win-rate scaling). At 1-shanten,
+/// looks one draw ahead to exact tenpai EV (tracking red fives and avoiding furiten). Further out,
+/// combines shanten-normalized two-step shape acceptance with held dora, aka, yakuhai pairs, flush/tanyao
+/// potential, and late-game safe-tile retention (sakigiri).
 /// </summary>
 public static class DiscardEvaluator
 {
-    private const int UkeireWeight = 16;
+    private const int UkeireWeight = 12;
     private const int DoraWeight = 40;
-    private const int YakuhaiPairWeight = 25;
+    private const int YakuhaiPairWeight = 28;
 
     private const int Tile5m = 4;
     private const int Tile5p = 13;
     private const int Tile5s = 22;
 
     public static List<ScoredDiscard> Rank(
-        ReadOnlySpan<int> counts14, IReadOnlyList<Meld>? melds, int[]? seen, EvalContext ctx, EvalOptions? opts = null)
+        ReadOnlySpan<int> counts14,
+        IReadOnlyList<Meld>? melds,
+        int[]? seen,
+        EvalContext ctx,
+        EvalOptions? opts = null,
+        IReadOnlyList<int>? ownRiver = null)
     {
         melds ??= Array.Empty<Meld>();
         opts ??= EvalOptions.Default;
@@ -125,8 +210,10 @@ public static class DiscardEvaluator
         var ranked = new List<ScoredDiscard>(options.Count);
         Span<int> hand13 = stackalloc int[Tiles.TypeCount];
 
-        // First pass: check if any tenpai cut actually has positive win EV (yakuless open tenpai pivot check).
+        // First pass: evaluate all 0-shanten cuts so we know if every tenpai is dead/yakuless or weak.
         bool anyLiveTenpai = false;
+        long bestTenpaiEv = 0;
+        int bestTenpaiLive = 0;
         var tenpaiCache = new Dictionary<int, TenpaiSummary>();
 
         if (bestShanten == 0)
@@ -139,15 +226,55 @@ public static class DiscardEvaluator
                 counts14.CopyTo(hand13);
                 hand13[option.Tile]--;
                 (int a5m, int a5p, int a5s) = AkaAfterDiscard(counts14, option.Tile, baseAka5m, baseAka5p, baseAka5s);
-                TenpaiSummary summary = AnalyzeTenpai(hand13, melds, option.Accepts, a5m + a5p + a5s + ctx.MeldAka, ctx);
+                bool furiten = ownRiver is not null && TurnPolicy.IsHand13Furiten(hand13, melds.Count, ownRiver, extraRiverTile: option.Tile);
+                TenpaiSummary summary = AnalyzeTenpai(hand13, melds, option.Accepts, a5m + a5p + a5s + ctx.MeldAka, ctx, isFuriten: furiten);
                 tenpaiCache[option.Tile] = summary;
+
                 if (summary.RiichiValue > 0)
+                {
                     anyLiveTenpai = true;
+                    if (summary.RiichiValue > bestTenpaiEv)
+                    {
+                        bestTenpaiEv = summary.RiichiValue;
+                        bestTenpaiLive = summary.LiveWinTiles;
+                    }
+                }
             }
         }
 
-        // If every 0-shanten cut is dead/yakuless and it's not exhaustive-draw scramble, allow 1-shanten pivots.
+        // Allow pivoting back to 1-shanten only when every 0-shanten cut is dead/yakuless, or early/mid-game
+        // when the ONLY tenpai has <= 1 live winning tile (virtually dead wait).
         bool allowYakulessPivot = bestShanten == 0 && !anyLiveTenpai && ctx.RemainingDraws > 8;
+        bool weakTenpaiPivot = opts.ShantenBack
+            && bestShanten == 0
+            && anyLiveTenpai
+            && ctx.RemainingDraws >= 28
+            && bestTenpaiLive <= 1;
+
+        // Detect chiitoi 1-shanten trap early: if every 1-shanten cut is ONLY 1-shanten via SevenPairs
+        // while a very wide regular 2-shanten (>= 26 live tiles) exists, compare 2-shanten options.
+        bool chiitoiTrap = false;
+        if (opts.ShantenBack && bestShanten == 1 && melds.Count == 0 && ctx.RemainingDraws >= 32)
+        {
+            bool anyRegularOne = false;
+            int maxTwoUkeire = 0;
+            foreach (DiscardOption opt in options)
+            {
+                if (opt.Shanten == 1)
+                {
+                    counts14.CopyTo(hand13);
+                    hand13[opt.Tile]--;
+                    if (ShantenCalculator.Regular(hand13, 0) <= 1)
+                        anyRegularOne = true;
+                }
+                else if (opt.Shanten == 2 && opt.UkeireCount > maxTwoUkeire)
+                {
+                    maxTwoUkeire = opt.UkeireCount;
+                }
+            }
+
+            chiitoiTrap = !anyRegularOne && maxTwoUkeire >= 26;
+        }
 
         foreach (DiscardOption option in options)
         {
@@ -166,19 +293,24 @@ public static class DiscardEvaluator
                 continue;
             }
 
-            bool runOneShantenEv = opts.TenpaiLookahead && option.Shanten == 1 && (bestShanten == 1 || allowYakulessPivot);
-            bool runShape = opts.ShapeLookahead && option.Shanten >= 1 && option.Shanten == bestShanten;
+            bool runOneShantenEv = opts.TenpaiLookahead
+                && option.Shanten == 1
+                && (bestShanten == 1 || allowYakulessPivot || weakTenpaiPivot);
+            bool runShape = opts.ShapeLookahead
+                && option.Shanten >= 1
+                && (option.Shanten == bestShanten || (chiitoiTrap && option.Shanten == 2));
 
+            int shapeRef = ShantenShapeReference(option.Shanten, opts.ShapeReference);
             long acceptance = runShape
-                ? ShapeAcceptance(hand13, melds.Count, option, seen, opts.ShapeReference)
+                ? ShapeAcceptance(hand13, melds.Count, option, seen, shapeRef)
                 : option.UkeireCount * (long)UkeireWeight;
 
-            long value = ProgressValue(hand13, acceptance, akaRemaining, ctx);
+            long value = ProgressValue(hand13, melds, option.Tile, option.Shanten, acceptance, akaRemaining, seen, ctx, opts);
             int avgPts = 0;
 
             if (runOneShantenEv)
             {
-                (long evTotal, int estAvgPts) = OneShantenValue(hand13, melds, option, seen, a5m, a5p, a5s, ctx);
+                (long evTotal, int estAvgPts) = OneShantenValue(hand13, melds, option, seen, a5m, a5p, a5s, ctx, ownRiver);
                 value += evTotal;
                 avgPts = estAvgPts;
             }
@@ -186,19 +318,51 @@ public static class DiscardEvaluator
             ranked.Add(new ScoredDiscard(option, value, avgPts, option.UkeireCount));
         }
 
+        bool promoteOneShanten = false;
+        if (weakTenpaiPivot)
+        {
+            foreach (ScoredDiscard sd in ranked)
+            {
+                if (sd.Option.Shanten == 1 && sd.Option.UkeireCount >= 18 && sd.AvgWinPoints > 0)
+                {
+                    promoteOneShanten = true;
+                    break;
+                }
+            }
+        }
+
         ranked.Sort((a, b) =>
         {
-            int effA = allowYakulessPivot && a.Option.Shanten == 0 && a.Value == 0 ? 2 : a.Option.Shanten;
-            int effB = allowYakulessPivot && b.Option.Shanten == 0 && b.Value == 0 ? 2 : b.Option.Shanten;
+            int effA = EffectiveShantenRank(a, allowYakulessPivot, promoteOneShanten, chiitoiTrap);
+            int effB = EffectiveShantenRank(b, allowYakulessPivot, promoteOneShanten, chiitoiTrap);
             return effA != effB ? effA - effB : b.Value.CompareTo(a.Value);
         });
 
         return ranked;
     }
 
+    private static int EffectiveShantenRank(ScoredDiscard sd, bool allowYakulessPivot, bool promoteOneShanten, bool chiitoiTrap)
+    {
+        if (allowYakulessPivot && sd.Option.Shanten == 0 && sd.Value == 0)
+            return 2;
+        if (promoteOneShanten && sd.Option.Shanten == 0 && sd.LiveWinTiles <= 1)
+            return 2;
+        if (chiitoiTrap && sd.Option.Shanten == 2 && sd.Option.UkeireCount >= 26)
+            return 1;
+        return sd.Option.Shanten;
+    }
+
+    private static int ShantenShapeReference(int shanten, int baseRef) => shanten switch
+    {
+        <= 1 => Math.Max(1, baseRef),
+        2 => Math.Max(1, baseRef * 3),       // 1-shanten follow-up ukeire averages ~18
+        3 => Math.Max(1, baseRef * 5),       // 2-shanten follow-up ukeire averages ~30
+        _ => Math.Max(1, baseRef * 7),       // 3+-shanten follow-up ukeire averages ~42
+    };
+
     /// <summary>
     /// Full tenpai analysis for a 13-tile hand: exact ron/tsumo EV per live winning tile under
-    /// riichi (when <paramref name="assumeRiichi"/> is true and hand is closed) and dama.
+    /// riichi (including expected ura-dora/ippatsu when closed) and dama, using concave win-rate scaling.
     /// </summary>
     public static TenpaiSummary AnalyzeTenpai(
         ReadOnlySpan<int> hand13,
@@ -206,15 +370,16 @@ public static class DiscardEvaluator
         IReadOnlyList<AcceptTile> accepts,
         int akaRemaining,
         EvalContext ctx,
-        bool? assumeRiichi = null)
+        bool? assumeRiichi = null,
+        bool isFuriten = false)
     {
         bool useRiichi = assumeRiichi ?? (ctx.Closed && ctx.CanRiichi);
         Span<int> hand14 = stackalloc int[Tiles.TypeCount];
         var waits = new List<WaitDetail>(accepts.Count);
 
-        long riichiValue = 0;
-        long damaValue = 0;
-        long damaTsumoValue = 0;
+        long riichiRawSum = 0;
+        long damaRawSum = 0;
+        long damaTsumoSum = 0;
         int liveWinTiles = 0;
         int damaLiveWinTiles = 0;
         int damaTsumoLiveTiles = 0;
@@ -240,23 +405,31 @@ public static class DiscardEvaluator
             WinResult? ronResult = YakuCalculator.Evaluate(hand14, melds, baseCtx);
             WinResult? tsumoResult = YakuCalculator.Evaluate(hand14, melds, baseCtx with { Tsumo = true });
 
-            int ronPts = ronResult is { HasYaku: true } ? DomanScoring.Points(ronResult, ctx.Dealer, tsumo: false) : 0;
-            int tsumoPts = tsumoResult is { HasYaku: true } ? DomanScoring.Points(tsumoResult, ctx.Dealer, tsumo: true) : 0;
+            int ronPts = ronResult is { HasYaku: true }
+                ? (baseCtx.Riichi ? ExpectedRiichiPoints(ronResult, ctx.Dealer, tsumo: false) : DomanScoring.Points(ronResult, ctx.Dealer, tsumo: false))
+                : 0;
+            int tsumoPts = tsumoResult is { HasYaku: true }
+                ? (baseCtx.Riichi ? ExpectedRiichiPoints(tsumoResult, ctx.Dealer, tsumo: true) : DomanScoring.Points(tsumoResult, ctx.Dealer, tsumo: true))
+                : 0;
+
+            int displayRonPts = ronResult is { HasYaku: true } ? DomanScoring.Points(ronResult, ctx.Dealer, tsumo: false) : 0;
+            int displayTsumoPts = tsumoResult is { HasYaku: true } ? DomanScoring.Points(tsumoResult, ctx.Dealer, tsumo: true) : 0;
 
             int blendedPts;
-            if (ronPts > 0 && tsumoPts > 0)
-                blendedPts = (ronPts * 65 + tsumoPts * 35) / 100;
+            if (isFuriten)
+                blendedPts = tsumoPts > 0 ? tsumoPts * 38 / 100 : 0;
+            else if (ronPts > 0 && tsumoPts > 0)
+                blendedPts = (ronPts * 58 + tsumoPts * 42) / 100;
             else if (ronPts > 0)
                 blendedPts = ronPts;
             else if (tsumoPts > 0)
-                // Tsumo-only (e.g., closed without riichi, or open hand needing a tsumo-only yaku): ~35% win share.
-                blendedPts = tsumoPts * 35 / 100;
+                blendedPts = tsumoPts * 38 / 100;
             else
                 blendedPts = 0;
 
-            int damaRonPts = ronPts;
-            int damaTsumoPts = tsumoPts;
-            bool hasDamaYaku = ronPts > 0;
+            int damaRonPts = displayRonPts;
+            int damaTsumoPts = displayTsumoPts;
+            bool hasDamaYaku = displayRonPts > 0;
             bool isYakuman = ronResult?.IsYakuman == true || tsumoResult?.IsYakuman == true;
 
             if (ctx.Closed && baseCtx.Riichi)
@@ -278,8 +451,8 @@ public static class DiscardEvaluator
             waits.Add(new WaitDetail(
                 accept.Tile,
                 accept.Remaining,
-                ronPts,
-                tsumoPts,
+                displayRonPts,
+                displayTsumoPts,
                 damaRonPts,
                 hasDamaYaku,
                 isYakuman,
@@ -288,26 +461,37 @@ public static class DiscardEvaluator
 
             if (blendedPts > 0)
             {
-                riichiValue += accept.Remaining * (long)blendedPts;
+                riichiRawSum += accept.Remaining * (long)blendedPts;
                 liveWinTiles += accept.Remaining;
             }
 
             if (hasDamaYaku && damaRonPts > 0)
             {
-                damaValue += accept.Remaining * (long)damaRonPts;
+                damaRawSum += accept.Remaining * (long)damaRonPts;
                 damaLiveWinTiles += accept.Remaining;
             }
 
             if (damaTsumoPts > 0)
             {
-                damaTsumoValue += accept.Remaining * (long)damaTsumoPts;
+                damaTsumoSum += accept.Remaining * (long)damaTsumoPts;
                 damaTsumoLiveTiles += accept.Remaining;
             }
         }
 
-        int avgPoints = liveWinTiles > 0 ? (int)(riichiValue / liveWinTiles) : 0;
-        int damaAvgPoints = damaLiveWinTiles > 0 ? (int)(damaValue / damaLiveWinTiles) : 0;
-        int damaTsumoAvgPoints = damaTsumoLiveTiles > 0 ? (int)(damaTsumoValue / damaTsumoLiveTiles) : 0;
+        int avgPoints = liveWinTiles > 0 ? (int)(riichiRawSum / liveWinTiles) : 0;
+        int damaAvgPoints = damaLiveWinTiles > 0 ? (int)(damaRawSum / damaLiveWinTiles) : 0;
+        int damaTsumoAvgPoints = damaTsumoLiveTiles > 0 ? (int)(damaTsumoSum / damaTsumoLiveTiles) : 0;
+
+        // Concave win-probability-weighted tenpai EV (so an 8-tile ryanmen is ~1.45x a 4-tile kanchan, not 2.0x).
+        double riichiWinProb = liveWinTiles > 0
+            ? ConcaveWinProb(liveWinTiles, ctx.RemainingDraws, tsumoOnly: isFuriten, isRiichi: useRiichi && ctx.Closed)
+            : 0.0;
+        double damaWinProb = damaLiveWinTiles > 0
+            ? ConcaveWinProb(damaLiveWinTiles, ctx.RemainingDraws, tsumoOnly: isFuriten, isRiichi: false)
+            : 0.0;
+
+        long riichiValue = liveWinTiles > 0 ? Math.Max(1, (long)Math.Round(riichiWinProb * 100.0 * avgPoints)) : 0;
+        long damaValue = damaLiveWinTiles > 0 ? Math.Max(1, (long)Math.Round(damaWinProb * 100.0 * damaAvgPoints)) : 0;
 
         return new TenpaiSummary(
             riichiValue,
@@ -321,13 +505,61 @@ public static class DiscardEvaluator
             damaTsumoAvgPoints);
     }
 
+    /// <summary>
+    /// Expected payout of a closed riichi win incorporating empirical Ippatsu (~16%) and Ura-dora
+    /// (~31% +1 han, ~7% +2 han) distributions.
+    /// </summary>
+    public static int ExpectedRiichiPoints(WinResult r, bool dealer, bool tsumo)
+    {
+        if (!r.HasYaku)
+            return 0;
+        if (r.IsYakuman || r.TotalHan >= 11)
+            return DomanScoring.Points(r, dealer, tsumo);
+
+        int h0 = tsumo
+            ? DomanScoring.TsumoPayments(r.TotalHan, r.Fu, dealer).Total
+            : DomanScoring.Points(r.TotalHan, r.Fu, dealer);
+        int h1 = tsumo
+            ? DomanScoring.TsumoPayments(r.TotalHan + 1, r.Fu, dealer).Total
+            : DomanScoring.Points(r.TotalHan + 1, r.Fu, dealer);
+        int h2 = tsumo
+            ? DomanScoring.TsumoPayments(r.TotalHan + 2, r.Fu, dealer).Total
+            : DomanScoring.Points(r.TotalHan + 2, r.Fu, dealer);
+
+        return (h0 * 55 + h1 * 35 + h2 * 10) / 100;
+    }
+
+    /// <summary>Concave probability of completing a tenpai wait before the hand ends.</summary>
+    private static double ConcaveWinProb(int liveTiles, int remainingDraws, bool tsumoOnly, bool isRiichi)
+    {
+        if (liveTiles <= 0)
+            return 0.0;
+
+        double effWindow = Math.Min(Math.Max(4, remainingDraws), 34);
+        // Under riichi opponents defend, so effective discards seen drop (~0.48 vs ~0.68 for open/dama); tsumo-only is 0.25.
+        double factor = tsumoOnly ? 0.25 : isRiichi ? 0.48 : 0.66;
+        double unseenPool = Math.Max(18.0, remainingDraws + 53.0);
+        double raw = 1.0 - Math.Pow(Math.Max(0.0, 1.0 - liveTiles / unseenPool), effWindow * factor);
+        return Math.Clamp(raw, 0.02, 0.90);
+    }
+
     /// <summary>Fast tenpai EV helper used inside the 1-shanten lookahead inner loop (no WaitDetail allocations).</summary>
     private static (long Value, int AvgPoints) FastTenpaiValue(
-        ReadOnlySpan<int> hand13, IReadOnlyList<Meld> melds, IReadOnlyList<AcceptTile> accepts, int akaRemaining, EvalContext ctx)
+        ReadOnlySpan<int> hand13,
+        IReadOnlyList<Meld> melds,
+        IReadOnlyList<AcceptTile> accepts,
+        int akaRemaining,
+        EvalContext ctx,
+        IReadOnlyList<int>? ownRiver)
     {
+        if (accepts.Count == 0)
+            return (0, 0);
+
+        bool furiten = ownRiver is { Count: > 0 } && TurnPolicy.IsHand13Furiten(hand13, melds.Count, ownRiver);
         Span<int> hand14 = stackalloc int[Tiles.TypeCount];
-        long value = 0;
+        long rawSum = 0;
         int liveTiles = 0;
+        bool useRiichi = ctx.Closed && ctx.CanRiichi;
 
         foreach (AcceptTile accept in accepts)
         {
@@ -338,7 +570,7 @@ public static class DiscardEvaluator
             {
                 WinTile = accept.Tile,
                 Tsumo = false,
-                Riichi = ctx.Closed && ctx.CanRiichi,
+                Riichi = useRiichi,
                 SeatWind = ctx.SeatWind,
                 RoundWind = ctx.RoundWind,
                 Kuitan = ctx.Kuitan,
@@ -350,9 +582,22 @@ public static class DiscardEvaluator
             int pts;
             if (result is { HasYaku: true })
             {
-                pts = DomanScoring.Points(result, ctx.Dealer, tsumo: false);
+                if (useRiichi)
+                {
+                    int ronPts = ExpectedRiichiPoints(result, ctx.Dealer, tsumo: false);
+                    // Approximate closed MenzenTsumo (+1 han) on ~40% of wins without a second full decomposition.
+                    int tsumoApprox = result.IsYakuman
+                        ? ronPts
+                        : DomanScoring.TsumoPayments(result.TotalHan + 1, result.Fu == 30 ? 20 : result.Fu, ctx.Dealer).Total;
+                    pts = furiten ? tsumoApprox * 38 / 100 : (ronPts * 58 + tsumoApprox * 42) / 100;
+                }
+                else
+                {
+                    int ronPts = DomanScoring.Points(result, ctx.Dealer, tsumo: false);
+                    pts = furiten ? ronPts * 35 / 100 : ronPts;
+                }
             }
-            else if (ctx.Closed && !winCtx.Riichi)
+            else if (ctx.Closed && !useRiichi)
             {
                 WinResult? tsumo = YakuCalculator.Evaluate(hand14, melds, winCtx with { Tsumo = true });
                 if (tsumo is not { HasYaku: true })
@@ -364,16 +609,23 @@ public static class DiscardEvaluator
                 continue;
             }
 
-            value += accept.Remaining * (long)pts;
+            rawSum += accept.Remaining * (long)pts;
             liveTiles += accept.Remaining;
         }
 
-        return (value, liveTiles > 0 ? (int)(value / liveTiles) : 0);
+        if (liveTiles == 0)
+            return (0, 0);
+
+        int avgPts = (int)(rawSum / liveTiles);
+        double winProb = ConcaveWinProb(liveTiles, ctx.RemainingDraws, tsumoOnly: furiten, isRiichi: useRiichi);
+        long ev = Math.Max(1, (long)Math.Round(winProb * 100.0 * avgPts));
+        return (ev, avgPts);
     }
 
     /// <summary>
-    /// Two-step acceptance on the <see cref="UkeireWeight"/> scale: Σ over accepted draws of live copies ×
-    /// the acceptance left after the best follow-up discard, normalized by <paramref name="reference"/>.
+    /// Two-step acceptance normalized to the <see cref="UkeireWeight"/> scale: Σ over accepted draws of live copies ×
+    /// follow-up acceptance, divided by the shanten-appropriate <paramref name="reference"/> so higher shantens
+    /// do not drown out dora, red fives, and yakuhai pairs.
     /// </summary>
     private static long ShapeAcceptance(ReadOnlySpan<int> hand13, int meldCount, in DiscardOption option, int[]? seen, int reference)
     {
@@ -391,7 +643,7 @@ public static class DiscardEvaluator
         return total * UkeireWeight / Math.Max(1, reference);
     }
 
-    /// <summary>Σ over accepted draws: live copies × best tenpai EV one follow-up discard reaches (tracking red fives).</summary>
+    /// <summary>Σ over accepted draws: live copies × best tenpai EV one follow-up discard reaches (tracking red fives & furiten).</summary>
     private static (long TotalEv, int WeightedAvgPoints) OneShantenValue(
         ReadOnlySpan<int> hand13,
         IReadOnlyList<Meld> melds,
@@ -400,7 +652,8 @@ public static class DiscardEvaluator
         int aka5m,
         int aka5p,
         int aka5s,
-        EvalContext ctx)
+        EvalContext ctx,
+        IReadOnlyList<int>? ownRiver)
     {
         Span<int> hand = stackalloc int[Tiles.TypeCount];
         int[]? seenAfter = seen is null ? null : (int[])seen.Clone();
@@ -428,7 +681,7 @@ public static class DiscardEvaluator
                 if (ShantenCalculator.Calculate(hand, melds.Count) == 0)
                 {
                     Acceptance waits = UkeireCalculator.Accept(hand, melds.Count, seenAfter);
-                    (long ev, int avg) = FastTenpaiValue(hand, melds, waits.Tiles, f5m + f5p + f5s + ctx.MeldAka, ctx);
+                    (long ev, int avg) = FastTenpaiValue(hand, melds, waits.Tiles, f5m + f5p + f5s + ctx.MeldAka, ctx, ownRiver);
                     if (ev > best)
                     {
                         best = ev;
@@ -453,14 +706,26 @@ public static class DiscardEvaluator
         return (total, avgTenpaiPts);
     }
 
-    /// <summary>Acceptance plus what the kept tiles are worth: dora, aka, and yakuhai pairs.</summary>
-    private static long ProgressValue(ReadOnlySpan<int> hand13, long acceptance, int akaRemaining, EvalContext ctx)
+    /// <summary>
+    /// Acceptance plus hand value and defensive foresight: dora, aka, yakuhai pairs, tanyao/flush potential,
+    /// and late-game safe-tile retention (sakigiri) when far from tenpai.
+    /// </summary>
+    private static long ProgressValue(
+        ReadOnlySpan<int> hand13,
+        IReadOnlyList<Meld> melds,
+        int discardedTile,
+        int shanten,
+        long acceptance,
+        int akaRemaining,
+        int[]? seen,
+        EvalContext ctx,
+        EvalOptions opts)
     {
-        long held = akaRemaining;
+        long heldDora = akaRemaining;
 
         if (ctx.DoraIndicators is { } indicators)
             foreach (int indicator in indicators)
-                held += hand13[YakuCalculator.DoraFromIndicator(indicator)];
+                heldDora += hand13[YakuCalculator.DoraFromIndicator(indicator)];
 
         long pairs = 0;
         for (int t = 31; t <= 33; t++)
@@ -471,7 +736,83 @@ public static class DiscardEvaluator
         if (ctx.RoundWind is >= 0 and <= 3 && hand13[27 + ctx.RoundWind] >= 2)
             pairs++;
 
-        return acceptance + held * DoraWeight + pairs * YakuhaiPairWeight;
+        long yakuPotential = 0;
+        if (shanten >= 2)
+        {
+            int mCnt = 0, pCnt = 0, sCnt = 0, zCnt = 0, termHonor = 0;
+            for (int t = 0; t < Tiles.TypeCount; t++)
+            {
+                int c = hand13[t];
+                if (c == 0)
+                    continue;
+                if (t < 9) mCnt += c;
+                else if (t < 18) pCnt += c;
+                else if (t < 27) sCnt += c;
+                else zCnt += c;
+
+                if (Tiles.IsTerminalOrHonor(t))
+                    termHonor += c;
+            }
+
+            foreach (Meld m in melds)
+            {
+                foreach (int t in m.Tiles)
+                {
+                    if (t < 9) mCnt++;
+                    else if (t < 18) pCnt++;
+                    else if (t < 27) sCnt++;
+                    else zCnt++;
+                    if (Tiles.IsTerminalOrHonor(t))
+                        termHonor++;
+                }
+            }
+
+            // Tanyao alignment bonus when nearly all simples (kuitan ON or closed).
+            if (ctx.Closed || ctx.Kuitan)
+            {
+                if (termHonor == 0)
+                    yakuPotential += 24;
+                else if (termHonor == 1)
+                    yakuPotential += 10;
+            }
+
+            // Honitsu / Chinitsu potential: reward keeping flush alignment once 10+ tiles match one suit + honors.
+            int bestSuit = Math.Max(mCnt, Math.Max(pCnt, sCnt));
+            int flushTotal = bestSuit + zCnt;
+            if (flushTotal >= 10)
+            {
+                yakuPotential += (flushTotal - 9) * 18L;
+                if (bestSuit >= 10 && zCnt == 0)
+                    yakuPotential += 18; // Chinitsu upside
+            }
+        }
+
+        // Pre-emptive defense (sakigiri): mid-to-late game when still 2+ shanten, reward shedding dangerous
+        // isolated middle tiles early and holding safe honors/terminals as defensive anchors.
+        long sakigiri = 0;
+        if (opts.Sakigiri && shanten >= 2 && ctx.RemainingDraws <= 38)
+        {
+            int lateScale = ctx.RemainingDraws <= 22 ? 3 : ctx.RemainingDraws <= 30 ? 2 : 1;
+            if (shanten >= 3)
+                lateScale += 1;
+
+            // Bonus for cutting a dangerous middle tile (4/5/6 or 3/7) now while table risk is still lower.
+            if (Tiles.IsNumber(discardedTile))
+            {
+                int r = Tiles.Rank(discardedTile);
+                if (r is 4 or 5 or 6)
+                    sakigiri += 5L * lateScale;
+                else if (r is 3 or 7)
+                    sakigiri += 3L * lateScale;
+            }
+            else if (seen is not null && seen[discardedTile] >= 2)
+            {
+                // Penalize throwing away a very safe honor anchor (2+ seen) late when far from tenpai.
+                sakigiri -= 5L * lateScale;
+            }
+        }
+
+        return acceptance + heldDora * DoraWeight + pairs * YakuhaiPairWeight + yakuPotential + sakigiri;
     }
 
     /// <summary>

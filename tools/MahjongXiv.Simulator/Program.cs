@@ -1,31 +1,33 @@
 using System.Diagnostics;
-using MahjongXiv.Engine;
 using MahjongXiv.Simulator;
 
 // Usage:
-//   [matches] [seed]          self-play: every seat on the baseline policy
-//   ab [matches] [seed] [key=value ...]
-//                             candidate vs baseline: the candidate takes each seat in turn against
-//                             three baselines on the same walls, so seat and wall luck cancel out.
-//                             key=value pairs override the candidate's EvalOptions (see Policies).
-bool ab = args.Length > 0 && args[0] == "ab";
-string[] rest = ab ? args[1..] : args;
-if (ab)
+//   [matches] [seed]                  self-play: every seat on Shipped
+//   lobby [matches] [seed]            Shipped vs [FastCaller, FastCaller, Legacy] across all 4 seats
+//   ab [matches] [seed] [key=val ...] Candidate vs Shipped across all 4 seats
+//   full ...                          prefix or flag 'full' for East+South hanchan instead of Quick East-only
+string[] rawArgs = args;
+bool fullHanchan = rawArgs.Any(a => a.Equals("full", StringComparison.OrdinalIgnoreCase));
+string[] filtered = rawArgs.Where(a => !a.Equals("full", StringComparison.OrdinalIgnoreCase)).ToArray();
+
+string mode = filtered.Length > 0 && filtered[0] is "ab" or "lobby" ? filtered[0] : "self";
+string[] rest = mode != "self" ? filtered[1..] : filtered;
+if (mode is "ab" or "lobby")
     Policies.Configure(rest.Where(a => a.Contains('=')));
 rest = rest.Where(a => !a.Contains('=')).ToArray();
 int matches = rest.Length > 0 && int.TryParse(rest[0], out int m) ? m : 100;
 int seed = rest.Length > 1 && int.TryParse(rest[1], out int s) ? s : 42;
 
-if (ab)
-    RunAb(matches, seed);
+if (mode == "ab")
+    RunSeatRotated(matches, seed, Policies.Candidate, [Policies.Shipped, Policies.Shipped, Policies.Shipped], "ab vs Shipped", fullHanchan);
+else if (mode == "lobby")
+    RunSeatRotated(matches, seed, Policies.Candidate, [Policies.FastCaller, Policies.FastCaller, Policies.Legacy], "Candidate vs Mixed Lobby (2x FastCaller + Legacy)", fullHanchan);
 else
-    RunSelfPlay(matches, seed);
+    RunSelfPlay(matches, seed, fullHanchan);
 
-static void RunSelfPlay(int matches, int seed)
+static void RunSelfPlay(int matches, int seed, bool fullHanchan)
 {
-    var policies = new Func<TurnInput, TurnDecision>[4];
-    Array.Fill(policies, Policies.Baseline);
-
+    var policies = new[] { Policies.Shipped, Policies.Shipped, Policies.Shipped, Policies.Shipped };
     var stats = new SimStats();
     var gate = new object();
 
@@ -33,82 +35,95 @@ static void RunSelfPlay(int matches, int seed)
     Parallel.For(0, matches, i =>
     {
         var local = new SimStats();
-        MatchSimulator.Play(policies, MatchRng(seed, i), local);
+        MatchSimulator.Play(policies, MatchRng(seed, i), local, fullHanchan);
         lock (gate)
             stats.Add(local);
     });
     sw.Stop();
 
     int wins = stats.Tsumos + stats.Rons;
+    string fmt = fullHanchan ? "hanchan" : "quick-east";
 
-    Console.WriteLine($"self-play: {stats.Matches} matches, {stats.Hands} hands, seed {seed}, {sw.Elapsed.TotalSeconds:F1}s ({stats.Hands / Math.Max(sw.Elapsed.TotalSeconds, 0.001):F1} hands/s)");
+    Console.WriteLine($"self-play ({fmt}): {stats.Matches} matches, {stats.Hands} hands, seed {seed}, {sw.Elapsed.TotalSeconds:F1}s ({stats.Hands / Math.Max(sw.Elapsed.TotalSeconds, 0.001):F1} hands/s)");
     Console.WriteLine($"  outcomes: {wins} wins ({stats.Tsumos} tsumo / {stats.Rons} ron), {stats.Draws} exhaustive draws ({100.0 * stats.Draws / Math.Max(stats.Hands, 1):F1}%)");
     if (wins > 0)
         Console.WriteLine($"  avg win: {stats.WinPointsTotal / wins} points, {(double)stats.WinHanTotal / wins:F2} han");
     Console.WriteLine();
-    Console.WriteLine("  seat  wins  win%   deal-in  deal-in%  riichi%  avg place  avg score");
+    Console.WriteLine("  seat  win%   deal%  avgDI  riichi%  call%  1st%   4th%   avgPlace  avgScore");
     for (int seat = 0; seat < 4; seat++)
     {
         double winPct = 100.0 * stats.Wins[seat] / Math.Max(stats.Hands, 1);
-        double dealInPct = 100.0 * stats.DealIns[seat] / Math.Max(stats.Hands, 1);
+        double dealPct = 100.0 * stats.DealIns[seat] / Math.Max(stats.Hands, 1);
+        long avgDi = stats.DealIns[seat] > 0 ? stats.DealInLossTotal[seat] / stats.DealIns[seat] : 0;
         double riichiPct = 100.0 * stats.Riichis[seat] / Math.Max(stats.Hands, 1);
+        double callPct = 100.0 * stats.Calls[seat] / Math.Max(stats.Hands, 1);
+        double p1 = 100.0 * stats.Firsts[seat] / Math.Max(stats.Matches, 1);
+        double p4 = 100.0 * stats.Fourths[seat] / Math.Max(stats.Matches, 1);
         double avgPlace = (double)stats.PlacementSum[seat] / Math.Max(stats.Matches, 1);
         long avgScore = stats.ScoreSum[seat] / Math.Max(stats.Matches, 1);
-        Console.WriteLine($"  {seat,4}  {stats.Wins[seat],4}  {winPct,4:F1}%  {stats.DealIns[seat],7}  {dealInPct,7:F1}%  {riichiPct,6:F1}%  {avgPlace,9:F2}  {avgScore,9}");
+        Console.WriteLine($"  {seat,4}  {winPct,4:F1}%  {dealPct,4:F1}%  {avgDi,5}  {riichiPct,6:F1}%  {callPct,4:F1}%  {p1,4:F1}%  {p4,4:F1}%  {avgPlace,8:F2}  {avgScore,8}");
     }
 }
 
-static void RunAb(int matches, int seed)
+static void RunSeatRotated(int matches, int seed, SimPolicy subject, SimPolicy[] opponents, string label, bool fullHanchan)
 {
-    // Per match: the candidate's score delta and placement, averaged over its four seats.
     var deltas = new double[matches];
     var places = new double[matches];
-    var candidate = new SimStats(); // the candidate's counters, folded onto seat index 0
+    var ratings = new double[matches];
+    var agg = new SimStats();
     var gate = new object();
 
     var sw = Stopwatch.StartNew();
     Parallel.For(0, matches, i =>
     {
-        double delta = 0, place = 0;
+        double delta = 0, place = 0, rating = 0;
         var local = new SimStats();
         for (int seat = 0; seat < 4; seat++)
         {
-            var policies = new Func<TurnInput, TurnDecision>[4];
-            Array.Fill(policies, Policies.Baseline);
-            policies[seat] = Policies.Candidate;
+            var policies = new SimPolicy[4];
+            int oppIdx = 0;
+            for (int s = 0; s < 4; s++)
+                policies[s] = s == seat ? subject : opponents[oppIdx++];
 
             var match = new SimStats();
-            MatchResult result = MatchSimulator.Play(policies, MatchRng(seed, i), match);
-            // Relative to the table average: riichi sticks left on the table at match end vanish,
-            // so the raw start-score delta would drift negative even for identical policies.
+            MatchResult result = MatchSimulator.Play(policies, MatchRng(seed, i), match, fullHanchan);
             delta += result.Scores[seat] - result.Scores.Average();
             place += result.Places[seat];
+            rating += SimStats.AdvancedRatingDelta(result.Places[seat]);
 
             local.Hands += match.Hands;
+            local.Matches++;
             local.Wins[0] += match.Wins[seat];
             local.DealIns[0] += match.DealIns[seat];
+            local.DealInLossTotal[0] += match.DealInLossTotal[seat];
             local.Riichis[0] += match.Riichis[seat];
+            local.Calls[0] += match.Calls[seat];
+            if (result.Places[seat] == 1) local.Firsts[0]++;
+            if (result.Places[seat] == 4) local.Fourths[0]++;
         }
 
         deltas[i] = delta / 4;
         places[i] = place / 4;
+        ratings[i] = rating / 4;
         lock (gate)
-            candidate.Add(local);
+            agg.Add(local);
     });
     sw.Stop();
 
     (double meanDelta, double seDelta) = MeanAndError(deltas);
     (double meanPlace, double sePlace) = MeanAndError(places);
-    int hands = Math.Max(candidate.Hands, 1);
+    (double meanRating, double seRating) = MeanAndError(ratings);
+    int hands = Math.Max(agg.Hands, 1);
+    int totalGames = Math.Max(agg.Matches, 1);
+    long avgDi = agg.DealIns[0] > 0 ? agg.DealInLossTotal[0] / agg.DealIns[0] : 0;
 
-    Console.WriteLine($"ab: {matches} matches x 4 seats, seed {seed}, {candidate.Hands} candidate hands, {sw.Elapsed.TotalSeconds:F1}s");
-    Console.WriteLine($"  candidate score vs table: {meanDelta,8:+0;-0;0} ± {seDelta:F0} per match (0 = same as baseline)");
-    Console.WriteLine($"  candidate avg place:      {meanPlace,8:F3} ± {sePlace:F3} (2.500 = same as baseline)");
-    Console.WriteLine($"  candidate win {100.0 * candidate.Wins[0] / hands:F1}%  deal-in {100.0 * candidate.DealIns[0] / hands:F1}%  riichi {100.0 * candidate.Riichis[0] / hands:F1}%");
-    Console.WriteLine("  (± is one standard error; treat |mean| < 2 SE as noise)");
+    Console.WriteLine($"{label} ({(fullHanchan ? "hanchan" : "quick-east")}): {matches} matches x 4 seats, seed {seed}, {agg.Hands} hands, {sw.Elapsed.TotalSeconds:F1}s");
+    Console.WriteLine($"  score vs table:  {meanDelta,8:+0;-0;0} ± {seDelta:F0} per match");
+    Console.WriteLine($"  avg place:       {meanPlace,8:F3} ± {sePlace:F3}  (1st {100.0 * agg.Firsts[0] / totalGames:F1}% / 4th {100.0 * agg.Fourths[0] / totalGames:F1}%)");
+    Console.WriteLine($"  adv rating/game: {meanRating,8:+0.0;-0.0;0.0} ± {seRating:F1}  (lobby avg = +11.25)");
+    Console.WriteLine($"  win {100.0 * agg.Wins[0] / hands:F1}%  deal-in {100.0 * agg.DealIns[0] / hands:F1}% (avg {avgDi})  riichi {100.0 * agg.Riichis[0] / hands:F1}%  call {100.0 * agg.Calls[0] / hands:F1}%");
 }
 
-// Each match gets its own wall stream, so results do not depend on thread scheduling.
 static Random MatchRng(int seed, int match)
 {
     ulong z = (ulong)(uint)seed * 0x9E3779B97F4A7C15UL + (ulong)match + 1;

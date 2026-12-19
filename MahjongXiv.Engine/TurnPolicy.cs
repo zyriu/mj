@@ -8,10 +8,10 @@ public sealed record TurnInput
     public int[]? Seen { get; init; }
     public required EvalContext Context { get; init; }
 
-    /// <summary>Structured riichi threats (with pass-through genbutsu and dealer flags). Preferred over <see cref="ThreatRivers"/>.</summary>
+    /// <summary>Structured threats (declared riichi and open-hand furo threats). Preferred over <see cref="ThreatRivers"/>.</summary>
     public IReadOnlyList<ThreatInfo>? Threats { get; init; }
 
-    /// <summary>Legacy raw threat rivers; used when <see cref="Threats"/> is null.</summary>
+    /// <summary>Legacy raw riichi threat rivers; used when <see cref="Threats"/> is null.</summary>
     public IReadOnlyList<IReadOnlyList<int>> ThreatRivers { get; init; } = Array.Empty<IReadOnlyList<int>>();
 
     public IReadOnlyList<int> OwnRiver { get; init; } = Array.Empty<int>();
@@ -40,9 +40,9 @@ public readonly record struct TurnDecision(
 
 /// <summary>
 /// Full discard-turn policy shared by the live advisor and offline simulator:
-/// value-ranked discards (with fu/han tenpai EV and 1-shanten/2-step lookahead),
-/// EV-based push/fold against riichi threats (genbutsu, pass-through, suji, kabe),
-/// exact river furiten avoidance (including dead waits), and smart riichi vs dama selection.
+/// value-ranked discards (with shanten-scaled lookahead, fu/han tenpai EV, ura/ippatsu expectation,
+/// and sakigiri), calibrated EV push/fold against both riichi and open-hand (furo) threats,
+/// chasing-riichi vs dama comparison, score/placement awareness, and exact river furiten avoidance.
 /// </summary>
 public static class TurnPolicy
 {
@@ -53,7 +53,8 @@ public static class TurnPolicy
             ? input.Context
             : input.Context with { CanRiichi = canRiichi };
 
-        List<ScoredDiscard> ranked = DiscardEvaluator.Rank(input.Counts14, input.Melds, input.Seen, evalCtx, input.Options);
+        List<ScoredDiscard> ranked = DiscardEvaluator.Rank(
+            input.Counts14, input.Melds, input.Seen, evalCtx, input.Options, input.OwnRiver);
         if (ranked.Count == 0)
             return new TurnDecision(-1, false, "no legal discard");
 
@@ -65,24 +66,32 @@ public static class TurnPolicy
         {
             ScoredDiscard scored = ranked[i];
             DangerAssessment danger = threats.Count > 0
-                ? DangerCalculator.Assess(scored.Option.Tile, threats, seen, input.Context.RoundWind)
+                ? DangerCalculator.Assess(
+                    scored.Option.Tile,
+                    threats,
+                    seen,
+                    input.Context.RoundWind,
+                    input.Context.DoraIndicators,
+                    input.Context.RemainingDraws)
                 : default;
             bool furiten = scored.Option.Shanten == 0
                 && IsFuriten(input.Counts14, scored.Option.Tile, input.Melds.Count, input.OwnRiver);
             evaluated[i] = new EvaluatedOption(scored, danger, furiten);
         }
 
-        // Start from the best offensive cut; dodge furiten if another live tenpai avoids it.
+        // Start from the best offensive cut; dodge furiten when a clean tenpai has competitive EV.
         int chosenIdx = 0;
         string baseReason = "best value";
 
         if (evaluated[0].Scored.Option.Shanten == 0 && evaluated[0].IsFuriten)
         {
+            long furitenVal = evaluated[0].Scored.Value;
             for (int i = 1; i < evaluated.Length; i++)
             {
                 if (evaluated[i].Scored.Option.Shanten != 0)
                     break;
-                if (!evaluated[i].IsFuriten && evaluated[i].Scored.Value > 0)
+                // Only switch off a furiten wait if the clean wait has positive EV and isn't vastly weaker (e.g. 1-tile 1000 vs 12-tile mangan).
+                if (!evaluated[i].IsFuriten && evaluated[i].Scored.Value > 0 && evaluated[i].Scored.Value >= furitenVal * 45 / 100)
                 {
                     chosenIdx = i;
                     baseReason = $"furiten dodge (cut {Tiles.Name(evaluated[i].Scored.Option.Tile)})";
@@ -104,101 +113,307 @@ public static class TurnPolicy
         IReadOnlyList<ThreatInfo> threats,
         TurnInput input)
     {
-        // Find safest tile; ties preserve the offensive ranking because `evaluated` is already sorted best-first.
-        int safestIdx = 0;
-        for (int i = 1; i < evaluated.Length; i++)
+        bool anyRiichi = false;
+        bool anyHardThreat = false;
+        int hardThreatCount = 0;
+        for (int i = 0; i < threats.Count; i++)
         {
-            if (evaluated[i].Danger.Score < evaluated[safestIdx].Danger.Score)
-                safestIdx = i;
+            if (threats[i].IsRiichi)
+                anyRiichi = true;
+            if (threats[i].IsHardThreat)
+            {
+                anyHardThreat = true;
+                hardThreatCount++;
+            }
         }
 
+        int safestIdx = SelectBestFoldIndex(evaluated, input.Counts14);
         EvaluatedOption offensive = evaluated[offensiveIdx];
         EvaluatedOption safest = evaluated[safestIdx];
 
         if (!input.Options.SmartPushFold)
         {
-            if (offensive.Scored.Option.Shanten >= 1)
-                return Fold(safest, evaluated);
+            if (anyRiichi)
+            {
+                if (offensive.Scored.Option.Shanten >= 1)
+                    return Fold(safest, evaluated);
+                return Finish(offensive, input, baseReason, isFold: false, evaluated);
+            }
             return Finish(offensive, input, baseReason, isFold: false, evaluated);
         }
 
-        // 2+ shanten: always fold.
-        if (offensive.Scored.Option.Shanten >= 2)
-            return Fold(safest, evaluated);
+        double riskAversion = ComputeRiskAversion(input.Context, input.Options);
 
-        // 1-shanten: fold unless the cut itself is genbutsu, or it is a wide mangan+ 1-shanten with a safe-ish cut.
+        // Soft open-hand threats only (e.g., an early 1-meld opponent with no flush/dora signal):
+        // weave around dangerous cuts (mawashidachi) without prematurely bailing out of playable hands.
+        if (!anyHardThreat)
+            return DecideUnderSoftOpenThreat(evaluated, offensiveIdx, safestIdx, baseReason, riskAversion, input);
+
+        // 2+ shanten against a hard threat (Riichi, 3-meld, flush, or dangerous 2-meld): fold.
+        if (offensive.Scored.Option.Shanten >= 2)
+            return Fold(safest, evaluated, anyRiichi ? "fold vs riichi" : "fold vs open threat");
+
+        // 1-shanten against a hard threat: check ALL 1-shanten cuts for a safe genbutsu/pass-through cut,
+        // or a wide high-value 1-shanten pushing a low-risk tile.
         if (offensive.Scored.Option.Shanten == 1)
         {
-            if (offensive.Danger.Score == 0)
-                return Finish(offensive, input, "genbutsu 1-shanten", isFold: false, evaluated);
+            int bestSafeOne = -1;
+            int bestPushOne = -1;
+            double bestPushScore = double.NegativeInfinity;
+            int minHighValue = input.Context.Dealer ? 10500 : 7600;
 
-            bool strongPush = threats.Count == 1
-                && input.Context.RemainingDraws >= 16
-                && offensive.Scored.Option.UkeireCount >= 12
-                && offensive.Scored.AvgWinPoints >= (input.Context.Dealer ? 11000 : 8000)
-                && offensive.Danger.Score <= 30;
-
-            return strongPush
-                ? Finish(offensive, input, $"push high-value 1-shanten ({offensive.Danger.Tag}, danger {offensive.Danger.Score})", isFold: false, evaluated)
-                : Fold(safest, evaluated);
-        }
-
-        // Tenpai (shanten == 0):
-        // Yakuless or 0-live-wait tenpai: only maintain tenpai near exhaustive draw if a safe cut exists; otherwise fold.
-        if (offensive.Scored.Value <= 0)
-        {
-            if (input.Context.RemainingDraws <= 8)
+            for (int i = 0; i < evaluated.Length; i++)
             {
-                int safeKeiten = FindSafeTenpai(evaluated, maxDanger: 15);
-                if (safeKeiten >= 0)
-                    return Finish(evaluated[safeKeiten], input, $"safe keiten ({evaluated[safeKeiten].Danger.Tag})", isFold: false, evaluated);
+                EvaluatedOption cand = evaluated[i];
+                if (cand.Scored.Option.Shanten != 1)
+                    continue;
+
+                if (cand.Danger.Score == 0 && cand.Scored.Option.UkeireCount >= 6 && cand.Scored.AvgWinPoints > 0)
+                {
+                    bestSafeOne = i;
+                    break; // evaluated is sorted best offensive value first
+                }
+
+                if (hardThreatCount == 1
+                    && input.Context.RemainingDraws >= 16
+                    && cand.Scored.Option.UkeireCount >= 12
+                    && cand.Scored.AvgWinPoints >= minHighValue
+                    && cand.Danger.ExpectedLoss * riskAversion <= 420.0
+                    && cand.Danger.Score <= 32)
+                {
+                    double s = cand.Scored.Option.UkeireCount * 40.0 - cand.Danger.ExpectedLoss * riskAversion;
+                    if (s > bestPushScore)
+                    {
+                        bestPushScore = s;
+                        bestPushOne = i;
+                    }
+                }
             }
 
-            return Fold(safest, evaluated, "fold yakuless tenpai vs riichi");
+            if (bestSafeOne >= 0)
+            {
+                EvaluatedOption safeOne = evaluated[bestSafeOne];
+                return Finish(safeOne, input, $"safe 1-shanten ({safeOne.Danger.Tag})", isFold: false, evaluated);
+            }
+
+            if (bestPushOne >= 0)
+            {
+                EvaluatedOption pushOne = evaluated[bestPushOne];
+                return Finish(pushOne, input, $"push high-value 1-shanten ({pushOne.Danger.Tag}, danger {pushOne.Danger.Score})", isFold: false, evaluated);
+            }
+
+            return Fold(safest, evaluated, anyRiichi ? "fold 1-shanten vs riichi" : "fold 1-shanten vs open threat");
         }
 
-        // Evaluate every live tenpai discard by net push EV (expected win value minus deal-in risk),
-        // automatically preferring safer equivalent cuts (e.g., 8m over 5m, or genbutsu tenpai over musuji).
+        // Tenpai (shanten == 0) against a hard threat:
+        // Yakuless or 0-live-wait tenpai: only hold safe keiten near exhaustive draw; otherwise fold.
+        if (offensive.Scored.Value <= 0)
+        {
+            if (input.Context.RemainingDraws <= 10)
+            {
+                int safeKeiten = FindSafeTenpai(evaluated, maxDanger: 14);
+                if (safeKeiten >= 0)
+                    return Finish(evaluated[safeKeiten], input, $"safe keiten ({evaluated[safeKeiten].Danger.Tag})", isFold: false, evaluated, forceRiichi: false);
+            }
+
+            return Fold(safest, evaluated, anyRiichi ? "fold yakuless tenpai vs riichi" : "fold yakuless tenpai");
+        }
+
+        // Evaluate EVERY live tenpai cut under BOTH dama and chasing-riichi (when legal) so we never
+        // auto-lock into a suicidal chasing riichi on a safe cut when staying dama is higher EV.
         int bestTenpaiIdx = offensiveIdx;
+        bool bestWillRiichi = false;
         double bestPushEv = double.NegativeInfinity;
+
+        bool legalRiichi = input.RiichiAvailable
+            && input.Context.Closed
+            && input.Context.RemainingDraws >= 4;
+
         for (int i = 0; i < evaluated.Length; i++)
         {
             EvaluatedOption cand = evaluated[i];
             if (cand.Scored.Option.Shanten != 0 || cand.Scored.Value <= 0)
                 continue;
 
-            bool candRiichi = ShouldDeclareRiichi(cand, input, out _);
-            double ev = EstimateTenpaiPushEv(cand, threats, input.Context.RemainingDraws, candRiichi, input.Context.Closed);
-            if (ev > bestPushEv)
+            // Option 1: Stay dama (or open push). Always legal; allows folding on future turns if a dangerous tile is drawn.
+            double damaEv = EstimateTenpaiPushEv(
+                cand, threats, input.Context, willRiichi: false, riskAversion);
+            if (damaEv > bestPushEv)
             {
-                bestPushEv = ev;
+                bestPushEv = damaEv;
                 bestTenpaiIdx = i;
+                bestWillRiichi = false;
+            }
+
+            // Option 2: Declare chasing riichi (if closed & legal & not yakuman/haneman dama).
+            if (legalRiichi && cand.Scored.Tenpai is { AnyDamaYakuman: false } tp && tp.LiveWinTiles > 0)
+            {
+                int haneman = input.Context.Dealer ? 18000 : 12000;
+                bool keepBigDama = tp.DamaLiveWinTiles == tp.LiveWinTiles && tp.DamaAvgPoints >= haneman;
+                bool viableRiichi = !keepBigDama && tp.LiveWinTiles >= 2 && (!cand.IsFuriten || tp.LiveWinTiles >= 5);
+                if (viableRiichi)
+                {
+                    double riichiEv = EstimateTenpaiPushEv(
+                        cand, threats, input.Context, willRiichi: true, riskAversion);
+                    if (riichiEv > bestPushEv)
+                    {
+                        bestPushEv = riichiEv;
+                        bestTenpaiIdx = i;
+                        bestWillRiichi = true;
+                    }
+                }
             }
         }
 
         EvaluatedOption chosen = evaluated[bestTenpaiIdx];
 
-        // Genbutsu / dead-honor / no-chance cut on a live tenpai: always push.
-        if (chosen.Danger.Score <= 15)
-            return Finish(chosen, input, $"push tenpai ({chosen.Danger.Tag})", isFold: false, evaluated);
+        // Expected point drain when folding (opponent tsumo share + exhaustive-draw noten penalty).
+        double foldDrain = EstimateFoldDrain(threats, input.Context.RemainingDraws, riskAversion);
+        double foldBaseline = -safest.Danger.ExpectedLoss * riskAversion - foldDrain;
 
-        double foldBaseline = -safest.Danger.ExpectedLoss - 850.0;
-        if (bestPushEv >= foldBaseline)
+        // Safe cut (genbutsu / pass-through / dead honor / no-chance) on a live tenpai: always stay tenpai,
+        // using whichever of dama or chasing-riichi had higher EV!
+        if (chosen.Danger.Score <= 12)
         {
             return Finish(
                 chosen,
                 input,
-                $"push tenpai vs riichi ({chosen.Danger.Tag}, danger {chosen.Danger.Score})",
+                $"push tenpai ({chosen.Danger.Tag})",
                 isFold: false,
-                evaluated);
+                evaluated,
+                forceRiichi: bestWillRiichi);
         }
 
-        return Fold(safest, evaluated, "fold weak tenpai vs riichi");
+        if (bestPushEv >= foldBaseline)
+        {
+            string vsLabel = anyRiichi ? "riichi" : "open threat";
+            return Finish(
+                chosen,
+                input,
+                $"push tenpai vs {vsLabel} ({chosen.Danger.Tag}, danger {chosen.Danger.Score})",
+                isFold: false,
+                evaluated,
+                forceRiichi: bestWillRiichi);
+        }
+
+        return Fold(safest, evaluated, anyRiichi ? "fold weak tenpai vs riichi" : "fold weak tenpai vs open threat");
+    }
+
+    private static TurnDecision DecideUnderSoftOpenThreat(
+        EvaluatedOption[] evaluated,
+        int offensiveIdx,
+        int safestIdx,
+        string baseReason,
+        double riskAversion,
+        TurnInput input)
+    {
+        EvaluatedOption offensive = evaluated[offensiveIdx];
+
+        // Late hopeless hand (3+ shanten) facing rising open-hand danger: fold safely instead of dealing in.
+        if (offensive.Scored.Option.Shanten >= 3
+            && input.Context.RemainingDraws <= 24
+            && offensive.Danger.ExpectedLoss * riskAversion >= 260.0)
+        {
+            return Fold(evaluated[safestIdx], evaluated, "fold slow hand vs open opponent");
+        }
+
+        // Otherwise weave (mawashidachi): if the top cut is noticeably dangerous while a same-shanten cut is much safer
+        // with comparable efficiency, take the safer cut.
+        if (offensive.Danger.ExpectedLoss * riskAversion >= 240.0)
+        {
+            int targetShanten = offensive.Scored.Option.Shanten;
+            int bestIdx = offensiveIdx;
+            double bestNet = double.NegativeInfinity;
+            long maxVal = Math.Max(1, offensive.Scored.Value);
+
+            for (int i = 0; i < evaluated.Length; i++)
+            {
+                EvaluatedOption cand = evaluated[i];
+                if (cand.Scored.Option.Shanten != targetShanten)
+                    continue;
+                if (targetShanten == 0 && cand.Scored.Value <= 0)
+                    continue;
+
+                double valueRatio = (double)cand.Scored.Value / maxVal;
+                double net = valueRatio * 1200.0 - cand.Danger.ExpectedLoss * riskAversion;
+                if (net > bestNet)
+                {
+                    bestNet = net;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx != offensiveIdx)
+            {
+                EvaluatedOption safer = evaluated[bestIdx];
+                return Finish(safer, input, $"weave safer cut ({safer.Danger.Tag})", isFold: false, evaluated);
+            }
+        }
+
+        return Finish(offensive, input, baseReason, isFold: false, evaluated);
+    }
+
+    /// <summary>
+    /// Pick the best folding discard: minimize ExpectedLoss first, then break ties on equal safety
+    /// by preferring duplicate safe tiles (preserving multi-turn fold survival) and lower shanten (mawashi).
+    /// </summary>
+    private static int SelectBestFoldIndex(EvaluatedOption[] evaluated, int[] counts14)
+    {
+        int bestIdx = 0;
+        for (int i = 1; i < evaluated.Length; i++)
+        {
+            EvaluatedOption a = evaluated[i];
+            EvaluatedOption b = evaluated[bestIdx];
+
+            // Primary: strictly safer expected loss (with a small 15-pt tolerance for tie-breaking).
+            double lossDiff = a.Danger.ExpectedLoss - b.Danger.ExpectedLoss;
+            if (Math.Abs(lossDiff) > 15.0)
+            {
+                if (lossDiff < 0)
+                    bestIdx = i;
+                continue;
+            }
+
+            // Secondary: strictly lower discrete danger score.
+            if (a.Danger.Score != b.Danger.Score)
+            {
+                if (a.Danger.Score < b.Danger.Score)
+                    bestIdx = i;
+                continue;
+            }
+
+            // Tertiary (both genbutsu or virtually equal danger):
+            // 1) If folding with genbutsu, prefer keeping 1-shanten / tenpai (mawashidachi) if one keeps it and the other breaks it.
+            // 2) Otherwise prefer cutting from a duplicate safe tile (pair/triplet) so we retain safe copies for future turns.
+            if (a.Danger.Score == 0)
+            {
+                bool aNear = a.Scored.Option.Shanten <= 1;
+                bool bNear = b.Scored.Option.Shanten <= 1;
+                if (aNear != bNear)
+                {
+                    if (aNear) bestIdx = i;
+                    continue;
+                }
+
+                int aCopies = counts14[a.Scored.Option.Tile];
+                int bCopies = counts14[b.Scored.Option.Tile];
+                if (aCopies >= 2 != bCopies >= 2)
+                {
+                    if (aCopies >= 2) bestIdx = i;
+                    continue;
+                }
+            }
+            // Otherwise preserve `evaluated` order (higher offensive value first).
+        }
+
+        return bestIdx;
     }
 
     private static TurnDecision Fold(in EvaluatedOption safest, EvaluatedOption[] evaluated, string prefix = "fold vs riichi")
     {
-        string tag = string.IsNullOrEmpty(safest.Danger.Tag) ? $"danger {safest.Danger.Score}" : $"{safest.Danger.Tag}, danger {safest.Danger.Score}";
+        string tag = string.IsNullOrEmpty(safest.Danger.Tag)
+            ? $"danger {safest.Danger.Score}"
+            : $"{safest.Danger.Tag}, danger {safest.Danger.Score}";
         return new TurnDecision(
             safest.Scored.Option.Tile,
             DeclareRiichi: false,
@@ -215,9 +430,29 @@ public static class TurnPolicy
         TurnInput input,
         string reason,
         bool isFold,
-        EvaluatedOption[] evaluated)
+        EvaluatedOption[] evaluated,
+        bool? forceRiichi = null)
     {
-        bool riichi = ShouldDeclareRiichi(choice, input, out bool isDama);
+        bool riichi;
+        bool isDama;
+        if (forceRiichi.HasValue)
+        {
+            riichi = forceRiichi.Value
+                && input.RiichiAvailable
+                && input.Context.Closed
+                && choice.Scored.Option.Shanten == 0
+                && choice.Scored.Option.UkeireCount > 0
+                && input.Context.RemainingDraws >= 4;
+            isDama = !riichi
+                && input.Context.Closed
+                && choice.Scored.Option.Shanten == 0
+                && choice.Scored.Option.UkeireCount > 0;
+        }
+        else
+        {
+            riichi = ShouldDeclareRiichi(choice, input, out isDama);
+        }
+
         string finalReason = riichi
             ? $"{reason} + riichi"
             : isDama
@@ -236,9 +471,9 @@ public static class TurnPolicy
     }
 
     /// <summary>
-    /// Decides whether a closed live tenpai should declare riichi or stay dama.
-    /// Dama is preferred on yakuman, haneman+, narrow/late mangan+, or narrow furiten waits
-    /// where silent ron rate or flexibility beats the 1,000-point riichi stick and hand lock.
+    /// Decides whether an uncontested closed live tenpai should declare riichi or stay dama.
+    /// Avoids negative-EV over-riichi on dead/narrow furiten waits, late 1-tile waits, high-value
+    /// dama hands (haneman+, bad-wait/late mangan, late 5200+ bad waits), and All-Last lead protection.
     /// </summary>
     private static bool ShouldDeclareRiichi(in EvaluatedOption choice, TurnInput input, out bool isDama)
     {
@@ -261,16 +496,7 @@ public static class TurnPolicy
         if (liveWaits <= 0)
             return false;
 
-        // No yaku without riichi: must riichi unless trapped in a very late, narrow furiten wait.
-        if (tenpai.DamaLiveWinTiles == 0)
-        {
-            if (choice.IsFuriten && liveWaits <= 3 && input.Context.RemainingDraws <= 10)
-            {
-                isDama = true;
-                return false;
-            }
-            return true;
-        }
+        int rem = input.Context.RemainingDraws;
 
         // Yakuman never benefits from riichi (0 extra points, alerts the table to fold).
         if (tenpai.AnyDamaYakuman)
@@ -279,11 +505,30 @@ public static class TurnPolicy
             return false;
         }
 
-        // Narrow furiten wait with an existing yaku: stay flexible to pivot out of furiten.
-        if (choice.IsFuriten && liveWaits <= 4)
+        // Furiten waits: never burn 1,000 pts and hand flexibility on a narrow or late furiten wait.
+        if (choice.IsFuriten)
         {
-            isDama = true;
-            return false;
+            if (liveWaits <= 4 || rem <= 16)
+            {
+                isDama = true;
+                return false;
+            }
+        }
+
+        // No yaku without riichi: stay dama rather than burning 1,000 pts on a dead 1-tile wait or late 2-tile cheap wait.
+        if (tenpai.DamaLiveWinTiles == 0)
+        {
+            if (liveWaits <= 1 && rem <= 28)
+            {
+                isDama = true;
+                return false;
+            }
+            if (liveWaits <= 2 && rem <= 12 && tenpai.AvgPoints < (input.Context.Dealer ? 5800 : 3900))
+            {
+                isDama = true;
+                return false;
+            }
+            return true;
         }
 
         bool allWaitsHaveDamaYaku = tenpai.DamaLiveWinTiles == liveWaits;
@@ -291,6 +536,7 @@ public static class TurnPolicy
         {
             int mangan = input.Context.Dealer ? 12000 : 8000;
             int haneman = input.Context.Dealer ? 18000 : 12000;
+            int threeHanHigh = input.Context.Dealer ? 7700 : 5200;
 
             if (tenpai.DamaAvgPoints >= haneman)
             {
@@ -298,7 +544,47 @@ public static class TurnPolicy
                 return false;
             }
 
-            if (tenpai.DamaAvgPoints >= mangan && (liveWaits <= 4 || input.Context.RemainingDraws <= 12))
+            // Score-aware lead protection: in All-Last 1st place, win silently and end the match without locking in.
+            if (input.Options.ScoreAwareness && input.Context.IsAllLast && input.Context.Placement() == 1)
+            {
+                isDama = true;
+                return false;
+            }
+
+            if (input.Options.ScoreAwareness
+                && input.Context.IsLateMatch
+                && input.Context.Placement() == 1
+                && input.Context.MarginToLeader() >= 6000
+                && tenpai.DamaAvgPoints >= (input.Context.Dealer ? 5800 : 3900))
+            {
+                isDama = true;
+                return false;
+            }
+
+            // Mangan dama: stay dama on bad waits (<= 4 live) or mid/late (<= 20 draws left).
+            if (tenpai.DamaAvgPoints >= mangan && (liveWaits <= 4 || rem <= 20))
+            {
+                // Exception: All-Last trailing and needing more than mangan to climb placement -> riichi for haneman!
+                bool mustUpgrade = input.Options.ScoreAwareness
+                    && input.Context.IsAllLast
+                    && input.Context.Placement() >= 3
+                    && input.Context.GapToNextRankAbove() > tenpai.DamaAvgPoints;
+                if (!mustUpgrade)
+                {
+                    isDama = true;
+                    return false;
+                }
+            }
+
+            // 5200 / 7700 bad wait late: keep silent ron rate and defensive flexibility.
+            if (tenpai.DamaAvgPoints >= threeHanHigh && liveWaits <= 4 && rem <= 22)
+            {
+                isDama = true;
+                return false;
+            }
+
+            // Dead/1-tile wait with existing yaku: never telegraph a 1-tile wait.
+            if (liveWaits <= 1)
             {
                 isDama = true;
                 return false;
@@ -308,58 +594,160 @@ public static class TurnPolicy
         return true;
     }
 
+    /// <summary>
+    /// Calibrated expected value of pushing a tenpai cut (either dama/open or chasing riichi) against
+    /// active threats. Incorporates realistic win rate (bounded by opponent completion window and dead wall),
+    /// riichi stick cost, ongoing hand-lock deal-in risk under chasing riichi, and placement risk aversion.
+    /// </summary>
     private static double EstimateTenpaiPushEv(
-        in EvaluatedOption offensive,
+        in EvaluatedOption cand,
         IReadOnlyList<ThreatInfo> threats,
-        int remainingDraws,
+        EvalContext ctx,
         bool willRiichi,
-        bool closed)
+        double riskAversion)
     {
-        int live = Math.Max(1, offensive.Scored.LiveWinTiles);
-        bool tsumoOnly = offensive.IsFuriten
-            || (!willRiichi && offensive.Scored.Tenpai is { DamaLiveWinTiles: 0 });
-        double effectiveChances;
+        int live = Math.Max(1, cand.Scored.LiveWinTiles);
+        bool tsumoOnly = cand.IsFuriten
+            || (!willRiichi && cand.Scored.Tenpai is { DamaLiveWinTiles: 0 });
+
+        // Count active riichi threats (which end hands quickly and force tsumogiri risk on chasing riichi).
+        int riichiThreats = 0;
+        double avgThreatLoss = 0.0;
+        for (int i = 0; i < threats.Count; i++)
+        {
+            if (threats[i].IsRiichi)
+                riichiThreats++;
+            avgThreatLoss += threats[i].EstimatedLoss;
+        }
+        avgThreatLoss /= Math.Max(1, threats.Count);
+
+        // Effective turns remaining before a threat resolves the hand (~6-8 cycles max against a riichi).
+        int remainingDraws = Math.Max(1, ctx.RemainingDraws);
+        double effWindow = riichiThreats > 0
+            ? Math.Min(remainingDraws, 26.0)
+            : Math.Min(remainingDraws, 32.0);
+
+        double drawFactor;
         if (tsumoOnly)
         {
-            effectiveChances = remainingDraws / 4.0;
+            drawFactor = 0.25;
         }
-        else if (!willRiichi && closed && offensive.Scored.Tenpai is { } split && split.DamaLiveWinTiles < live)
+        else if (!willRiichi && ctx.Closed && cand.Scored.Tenpai is { } split && split.DamaLiveWinTiles < live)
         {
             double ronFrac = (double)split.DamaLiveWinTiles / live;
-            effectiveChances = remainingDraws * (0.25 + 0.47 * ronFrac);
+            drawFactor = 0.25 + 0.37 * ronFrac;
         }
         else
         {
-            effectiveChances = remainingDraws * 0.72;
+            // Chasing riichi makes other seats fold more; dama/open gets more ron chances.
+            drawFactor = willRiichi ? 0.48 : 0.62;
         }
-        double unseenPool = Math.Max(14.0, remainingDraws + 39.0);
-        double rawWinProb = 1.0 - Math.Pow(Math.Max(0.0, 1.0 - live / unseenPool), effectiveChances);
-        double winProb = rawWinProb * (threats.Count == 1 ? 0.65 : 0.45);
+
+        double unseenPool = Math.Max(18.0, remainingDraws + 53.0);
+        double rawWinProb = 1.0 - Math.Pow(Math.Max(0.0, 1.0 - live / unseenPool), effWindow * drawFactor);
+        double threatDiscount = threats.Count == 1 ? 0.74 : 0.52;
+        double winProb = Math.Clamp(rawWinProb * threatDiscount, 0.01, 0.78);
+
+        // Staying yakuless dama against an active riichi means folding as soon as a dangerous draw arrives,
+        // severely cutting conversion rate vs declaring chasing riichi on a real wait.
+        bool yakulessDamaVsThreat = !willRiichi && ctx.Closed && cand.Scored.Tenpai is { DamaLiveWinTiles: 0 };
+        if (yakulessDamaVsThreat && riichiThreats > 0)
+            winProb *= 0.55;
 
         int avgPoints;
-        if (!willRiichi && offensive.Scored.Tenpai is { } tenpai)
+        if (!willRiichi && cand.Scored.Tenpai is { } tenpai)
         {
             avgPoints = tenpai.DamaLiveWinTiles == 0
                 ? tenpai.DamaTsumoAvgPoints
-                : closed
+                : ctx.Closed
                     ? tenpai.DamaAvgPoints
-                    : offensive.Scored.AvgWinPoints;
+                    : cand.Scored.AvgWinPoints;
         }
         else
         {
-            avgPoints = offensive.Scored.AvgWinPoints;
+            avgPoints = cand.Scored.AvgWinPoints;
         }
 
-        double pushGain = winProb * avgPoints;
-        double ongoingRisk = (willRiichi ? 550.0 : 200.0) * threats.Count;
-        double pushCost = offensive.Danger.ExpectedLoss * 1.45 + ongoingRisk;
-        return pushGain - pushCost;
+        int tableBonus = ctx.Honba * 300 + ctx.RiichiSticks * 1000;
+        double pushGain = winProb * (avgPoints + tableBonus);
+
+        // Immediate deal-in cost of this cut.
+        double immediateCost = cand.Danger.ExpectedLoss * riskAversion;
+
+        // Ongoing risk over subsequent turns (discounting future draws by ~0.75 because one player typically resolves the hand before draw 0):
+        // - Under chasing riichi, you commit to tsumogiri-ing future draws (~5.6% per draw against 1 riichi) + the 1,000-pt stick.
+        // - Under dama / open push, you retain the option to fold next turn.
+        double expectedFutureDraws = Math.Min(remainingDraws / 4.0, riichiThreats > 0 ? 4.2 : 5.0) * 0.75;
+        double ongoingRisk;
+        if (willRiichi)
+        {
+            double perDrawDealIn = riichiThreats > 0 ? 0.056 * Math.Min(2, threats.Count) : 0.038;
+            double cumFutureDealIn = (1.0 - winProb * 0.60) * (1.0 - Math.Pow(1.0 - perDrawDealIn, expectedFutureDraws));
+            double riichiStickCost = 1000.0 * (1.0 - winProb);
+            ongoingRisk = cumFutureDealIn * avgThreatLoss * riskAversion + riichiStickCost;
+        }
+        else
+        {
+            // Yakuless dama that folds on the next dangerous draw still suffers expected fold drain (~520) on future turns.
+            double baseOngoing = yakulessDamaVsThreat && riichiThreats > 0 ? 520.0 : (riichiThreats > 0 ? 220.0 : 120.0);
+            ongoingRisk = baseOngoing * threats.Count * riskAversion;
+        }
+
+        return pushGain - immediateCost - ongoingRisk;
+    }
+
+    private static double EstimateFoldDrain(IReadOnlyList<ThreatInfo> threats, int remainingDraws, double riskAversion)
+    {
+        bool anyDealer = false;
+        bool anyRiichi = false;
+        for (int i = 0; i < threats.Count; i++)
+        {
+            if (threats[i].IsDealer) anyDealer = true;
+            if (threats[i].IsRiichi) anyRiichi = true;
+        }
+
+        double baseDrain = anyRiichi
+            ? (anyDealer ? 980.0 : 750.0)
+            : (anyDealer ? 620.0 : 460.0);
+
+        // Later in the wall, fewer draws remain for the opponent to tsumo, though noten penalty rises.
+        double timeScale = remainingDraws <= 12 ? 0.90 : 1.0;
+        // When protecting 1st place (high riskAversion), folding is relatively more attractive.
+        return baseDrain * timeScale / Math.Sqrt(riskAversion);
+    }
+
+    private static double ComputeRiskAversion(EvalContext ctx, EvalOptions opts)
+    {
+        if (!opts.ScoreAwareness || ctx.AllScores is not { Count: 4 } || ctx.RoundNumber < 0)
+            return 1.0;
+
+        int place = ctx.Placement();
+        int lead = ctx.MarginToLeader();
+
+        if (ctx.IsAllLast)
+        {
+            if (place == 1)
+                return lead >= 6000 ? 1.85 : 1.50;
+            if (place == 2 && lead > -4000)
+                return 1.15;
+            if (place == 4)
+                return 0.72;
+            if (place == 3 && ctx.GapToNextRankAbove() <= 8000)
+                return 0.85;
+        }
+        else if (ctx.IsLateMatch)
+        {
+            if (place == 1 && lead >= 8000)
+                return 1.35;
+            if (place == 4 && lead <= -10000)
+                return 0.82;
+        }
+
+        return 1.0;
     }
 
     private static int FindSafeTenpai(EvaluatedOption[] evaluated, int maxDanger)
     {
-        // Furiten still qualifies for exhaustive-draw tenpai payments (keiten), so prefer a non-furiten
-        // safe cut when one exists and otherwise fall back to a furiten safe cut.
         int furitenFallback = -1;
         for (int i = 0; i < evaluated.Length; i++)
         {
@@ -420,7 +808,16 @@ public static class TurnPolicy
     private static IReadOnlyList<ThreatInfo> ResolveThreats(TurnInput input)
     {
         if (input.Threats is { Count: > 0 } structured)
-            return structured;
+        {
+            if (input.Options.OpenHandDefense)
+                return structured;
+
+            var riichiOnly = new List<ThreatInfo>(structured.Count);
+            for (int i = 0; i < structured.Count; i++)
+                if (structured[i].IsRiichi)
+                    riichiOnly.Add(structured[i]);
+            return riichiOnly;
+        }
 
         if (input.ThreatRivers.Count == 0)
             return Array.Empty<ThreatInfo>();

@@ -200,7 +200,10 @@ internal static unsafe class EmjAddonDumper
             string riichi = panel.Riichi ? ", RIICHI" : "";
             string windNote = panel.Wind.Length == 0 ? " <wind unresolved>" : "";
             string scoreText = panel.Score?.ToString() ?? "?";
-            MjLog.Info($"  [{i}]{self} {panel.Name} ({panel.Wind}, {scoreText}{riichi}){windNote}: {river}");
+            string meldsNote = i > 0 && i < board.OpponentMeldsBySeat.Count && board.OpponentMeldsBySeat[i].OpenMeldCount > 0
+                ? $" [melds={board.OpponentMeldsBySeat[i].OpenMeldCount}: {string.Join(" ", board.OpponentMeldsBySeat[i].Tiles.Select(Engine.Tiles.Name))}]"
+                : "";
+            MjLog.Info($"  [{i}]{self} {panel.Name} ({panel.Wind}, {scoreText}{riichi}){windNote}{meldsNote}: {river}");
 
             if (panel.Wind.Length == 0 && i < MjConstants.PlayerPanelNodeIds.Length)
             {
@@ -271,7 +274,7 @@ internal static unsafe class EmjAddonDumper
                 continue;
             }
 
-            MjLog.Info($"  node {id}: type={(int)node->Type} visible={node->IsVisible()}");
+            MjLog.Info($"  node {id}: type={(int)node->Type} visible={node->IsVisible()} alpha={node->Color.A} scale=({node->ScaleX:F2},{node->ScaleY:F2})");
             DumpComponentImages(node, indent: "    ");
         }
     }
@@ -318,7 +321,7 @@ internal static unsafe class EmjAddonDumper
                 extra = $" tex='{path}'{(decoded ? $" -> {Engine.Tiles.Name(tile)}{(aka ? " (aka)" : "")}" : "")}";
             }
 
-            MjLog.Info($"{indent}[{label} {i}] type={(int)child->Type} vis={child->IsVisible()}{extra}");
+            MjLog.Info($"{indent}[{label} {i}] type={(int)child->Type} vis={child->IsVisible()} a={child->Color.A}{extra}");
         }
     }
 }

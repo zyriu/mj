@@ -9,15 +9,18 @@ internal static class TileId
 }
 
 /// <summary>
-/// A seeded, shuffled wall. The last 14 tiles are the dead wall: its top two are the dora and ura
-/// indicators (no kan in the simulated ruleset, so no extra flips are needed). 70 live draws after
-/// the four 13-tile deals — matching the real table.
+/// A seeded, shuffled 136-tile wall with a 14-tile dead wall supporting up to 4 kans:
+/// initial 1 dora + 1 ura indicator, plus 1 replacement draw and 1 new kandora/kan-ura per kan
+/// (shrinking the live wall by 1 each time so 14 tiles remain in the dead wall).
 /// </summary>
 internal sealed class Wall
 {
     private readonly int[] order = new int[136];
-    private readonly int liveEnd;
+    private readonly List<int> doraIndicators = new(5);
+    private readonly List<int> uraIndicators = new(5);
+    private int liveEnd;
     private int next;
+    private int replacementNext;
 
     public Wall(Random rng)
     {
@@ -29,17 +32,36 @@ internal sealed class Wall
             (order[i], order[j]) = (order[j], order[i]);
         }
 
+        // Dead wall layout: order[122..135] (14 tiles).
+        // [122..125] = 4 rinshan replacement draws; [126..130] = 5 dora indicators; [131..135] = 5 ura indicators.
         liveEnd = order.Length - 14;
-        DoraIndicatorType = TileId.Type(order[^1]);
-        UraIndicatorType = TileId.Type(order[^2]);
+        replacementNext = liveEnd;
+        doraIndicators.Add(TileId.Type(order[126]));
+        uraIndicators.Add(TileId.Type(order[131]));
     }
 
-    public int DoraIndicatorType { get; }
-    public int UraIndicatorType { get; }
+    public int KanCount { get; private set; }
+
+    public IReadOnlyList<int> DoraIndicators => doraIndicators;
+
+    public IReadOnlyList<int> UraIndicators => uraIndicators;
 
     public bool HasDraws => next < liveEnd;
+
+    public bool CanKan => KanCount < 4 && next < liveEnd;
 
     public int Remaining => Math.Max(0, liveEnd - next);
 
     public int Draw() => order[next++];
+
+    /// <summary>Draw one rinshan tile after a kan, shrink the live wall by 1, and flip the next kandora/kan-ura.</summary>
+    public int DrawReplacement()
+    {
+        int tileId = order[replacementNext++];
+        KanCount++;
+        liveEnd = Math.Max(next, liveEnd - 1);
+        doraIndicators.Add(TileId.Type(order[126 + KanCount]));
+        uraIndicators.Add(TileId.Type(order[131 + KanCount]));
+        return tileId;
+    }
 }

@@ -56,13 +56,19 @@ internal sealed class LiveBoard
     private long lastTick;
     private long unreadableSince;
 
-    // Cross-tick tracking for offered-call tile identity and post-riichi pass-through genbutsu.
+    // Cross-tick tracking for offered-call tile identity, post-riichi pass-through genbutsu, ippatsu, and hand resets.
     private readonly int[] prevRiverLens = new int[4];
     private readonly bool[] riichiActive = new bool[4];
+    private readonly int[] riichiDeclareTile = [-1, -1, -1, -1];
+    private readonly int[] riichiTurn = [-1, -1, -1, -1];
+    private readonly bool[] riichiIppatsu = new bool[4];
+    private readonly int[] prevOpenMeldCounts = new int[4];
+    private readonly int?[] prevScores = new int?[4];
     private readonly List<int>[] seatDiscardHistory = [[], [], [], []];
     private readonly List<int>[] passThroughSafe = [[], [], [], []];
     private readonly List<int> recentOpponentDiscards = [];
     private bool riversSeeded;
+    private int prevFirstDora = -1;
     private int lastDiscardTile = -1;
     private int lastActingSeat = -1;
     private bool sawBetweenHands;
@@ -140,8 +146,11 @@ internal sealed class LiveBoard
             recentOpponentDiscards.Clear();
         }
 
+        // On post-call discards (State 28), call popups (15), or watching, there is no freshly drawn tile in slot 135;
+        // skipping slot 135 prevents lingering textures from the previous turn's draw/discard polluting the hand.
+        bool skipDrawnSlot = Phase is BoardPhase.Watching or BoardPhase.CallOffered || State == 28;
         HandSnapshot snap = default;
-        bool read = EmjBoardReader.TryReadHand(out snap);
+        bool read = EmjBoardReader.TryReadHand(out snap, skipDrawnSlot);
         HandRead = read;
         Snapshot = read ? snap : default;
 
@@ -262,10 +271,11 @@ internal sealed class LiveBoard
             }
 
             bool ownRiichi = board?.OwnRiichi == true;
-            bool oppRiichi = Threats.Count > 0;
+            bool oppRiichi = AnyRiichiThreat();
+            bool anyHardOpen = AnyHardOpenThreat();
 
             if (!afterCall && hasKanOption)
-                SelfKan = CallPolicy.EvaluateSelfKan(snap.Counts, snap.Melds, ctx, oppRiichi, ownRiichi, seen, drawnTile: snap.SlotTiles[13]);
+                SelfKan = CallPolicy.EvaluateSelfKan(snap.Counts, snap.Melds, ctx, oppRiichi, ownRiichi, seen, drawnTile: snap.SlotTiles[13], anyHardOpenThreat: anyHardOpen);
 
             // 3. Locked in own riichi: tsumogiri the drawn tile.
             if (ownRiichi)
@@ -342,7 +352,7 @@ internal sealed class LiveBoard
         if (offeredTile < 0 || snap.TilesRead != 13 - 3 * snap.MeldCount)
             return new CallAdvice(CallAction.Pass, offeredTile, -1, -1, -1, "pass (discard unreadable)");
 
-        bool oppRiichi = Threats.Count > 0;
+        bool oppRiichi = AnyRiichiThreat();
 
         PonSuggestion pon = ponOffered
             ? CallPolicy.EvaluatePon(snap.Counts, snap.Melds, offeredTile, ctx, oppRiichi, seen)
@@ -458,8 +468,31 @@ internal sealed class LiveBoard
                     shrunkRivers++;
             }
 
+            bool firstDoraChanged = prevFirstDora >= 0
+                && board.DoraIndicators.Count > 0
+                && board.DoraIndicators[0] != prevFirstDora;
+
+            bool scoreSettled = false;
+            for (int i = 0; i < prevScores.Length && i < board.Panels.Count; i++)
+            {
+                int? prev = prevScores[i];
+                int? curr = board.Panels[i].Score;
+                if (prev.HasValue && curr.HasValue && curr.Value != prev.Value)
+                {
+                    int diff = curr.Value - prev.Value;
+                    bool riichiDeposit = diff == -1000 && board.Panels[i].Riichi && !riichiActive[i];
+                    if (!riichiDeposit)
+                    {
+                        scoreSettled = true;
+                        break;
+                    }
+                }
+            }
+
             bool clearedAfterResult = sawBetweenHands && Phase != BoardPhase.BetweenHands && currTotal <= 4;
             handReset = clearedAfterResult
+                || firstDoraChanged
+                || (scoreSettled && currTotal <= 4)
                 || shrunkRivers >= 2
                 || prevTotal - currTotal >= 3
                 || (prevTotal >= 2 && currTotal == 0);
@@ -469,18 +502,36 @@ internal sealed class LiveBoard
         {
             Array.Clear(prevRiverLens);
             Array.Clear(riichiActive);
+            Array.Fill(riichiDeclareTile, -1);
+            Array.Fill(riichiTurn, -1);
+            Array.Clear(riichiIppatsu);
+            Array.Clear(prevOpenMeldCounts);
             foreach (List<int> list in seatDiscardHistory)
                 list.Clear();
             foreach (List<int> list in passThroughSafe)
                 list.Clear();
             recentOpponentDiscards.Clear();
-            // Keep seeded on a clean new hand (<= 4 tiles) so turn-1 discards and call offers are tracked immediately.
             riversSeeded = currTotal <= 4;
             sawBetweenHands = false;
             lastDiscardTile = -1;
             lastActingSeat = -1;
             cachedRoundWind = -1;
         }
+
+        // Detect any new opponent open meld (cancels ippatsu across all seats).
+        bool anyCallThisTick = false;
+        if (riversSeeded && board.OpponentMeldsBySeat is { Count: >= 4 })
+        {
+            for (int i = 1; i < 4; i++)
+            {
+                int currMelds = board.OpponentMeldsBySeat[i].OpenMeldCount;
+                if (currMelds > prevOpenMeldCounts[i])
+                    anyCallThisTick = true;
+                prevOpenMeldCounts[i] = currMelds;
+            }
+        }
+        if (anyCallThisTick)
+            Array.Clear(riichiIppatsu);
 
         // Collect all seats whose rivers grew since the previous tick.
         Span<int> growingSeats = stackalloc int[4];
@@ -519,6 +570,10 @@ internal sealed class LiveBoard
                         lastDiscardTile = seat != MjConstants.SelfIndex ? tile : -1;
                         lastActingSeat = seat;
                     }
+
+                    // Any subsequent discard by a seat already in riichi ends their ippatsu window.
+                    if (riichiActive[seat] && riichiIppatsu[seat] && seatDiscardHistory[seat].Count - 1 > riichiTurn[seat])
+                        riichiIppatsu[seat] = false;
 
                     // Any tile discarded while another seat is already in riichi becomes pass-through genbutsu for that riichi.
                     for (int r = 0; r < riichiActive.Length; r++)
@@ -562,13 +617,24 @@ internal sealed class LiveBoard
             {
                 riichiActive[i] = true;
                 passThroughSafe[i].Clear();
+                riichiDeclareTile[i] = seatDiscardHistory[i].Count > 0 ? seatDiscardHistory[i][^1] : -1;
+                riichiTurn[i] = Math.Max(0, seatDiscardHistory[i].Count - 1);
+                riichiIppatsu[i] = true;
             }
             else if (!nowRiichi && riichiActive[i])
             {
                 riichiActive[i] = false;
+                riichiDeclareTile[i] = -1;
+                riichiTurn[i] = -1;
+                riichiIppatsu[i] = false;
                 passThroughSafe[i].Clear();
             }
+
+            prevScores[i] = board.Panels[i].Score;
         }
+
+        if (board.DoraIndicators.Count > 0)
+            prevFirstDora = board.DoraIndicators[0];
 
         riversSeeded = true;
     }
@@ -632,20 +698,65 @@ internal sealed class LiveBoard
 
         for (int i = 0; i < board.Panels.Count && i < board.Rivers.Count; i++)
         {
-            if (i == MjConstants.SelfIndex || !board.Panels[i].Riichi)
+            if (i == MjConstants.SelfIndex)
                 continue;
 
             int seatWind = EmjStrings.WindToIndex(board.Panels[i].Wind);
-            list.Add(new ThreatInfo
+
+            if (board.Panels[i].Riichi)
             {
-                River = seatDiscardHistory[i].ToArray(),
-                PassThroughSafe = passThroughSafe[i].ToArray(),
-                IsDealer = seatWind == 0,
-                SeatWind = seatWind,
-            });
+                list.Add(new ThreatInfo
+                {
+                    River = seatDiscardHistory[i].ToArray(),
+                    PassThroughSafe = passThroughSafe[i].ToArray(),
+                    IsRiichi = true,
+                    IsDealer = seatWind == 0,
+                    SeatWind = seatWind,
+                    RiichiDeclareTile = riichiDeclareTile[i],
+                    RiichiTurn = riichiTurn[i],
+                    IsIppatsuTurn = riichiIppatsu[i],
+                });
+            }
+            else if (i < board.OpponentMeldsBySeat.Count && board.OpponentMeldsBySeat[i].OpenMeldCount > 0)
+            {
+                OpponentSeatMelds om = board.OpponentMeldsBySeat[i];
+                int visibleDora = om.AkaCount;
+                foreach (int t in om.Tiles)
+                    foreach (int ind in board.DoraIndicators)
+                        if (YakuCalculator.DoraFromIndicator(ind) == t)
+                            visibleDora++;
+
+                list.Add(new ThreatInfo
+                {
+                    River = seatDiscardHistory[i].ToArray(),
+                    IsRiichi = false,
+                    IsDealer = seatWind == 0,
+                    SeatWind = seatWind,
+                    OpenMeldCount = om.OpenMeldCount,
+                    MeldTiles = om.Tiles,
+                    VisibleDoraInMelds = visibleDora,
+                    AllMeldsTriplets = om.AllTriplets,
+                });
+            }
         }
 
         return list;
+    }
+
+    private bool AnyRiichiThreat()
+    {
+        for (int i = 0; i < Threats.Count; i++)
+            if (Threats[i].IsRiichi)
+                return true;
+        return false;
+    }
+
+    private bool AnyHardOpenThreat()
+    {
+        for (int i = 0; i < Threats.Count; i++)
+            if (!Threats[i].IsRiichi && Threats[i].IsHardThreat)
+                return true;
+        return false;
     }
 
     private EvalContext BuildEvalContext(in HandSnapshot snap, BoardSnapshot? board, TableRules rules)
@@ -688,6 +799,29 @@ internal sealed class LiveBoard
             ? Math.Max(0, board.EstimatedRemainingDraws - (Phase == BoardPhase.OurTurn ? 1 : 0))
             : 35;
 
+        int ownScore = 25000;
+        int[]? allScores = null;
+        int riichiCount = 0;
+        if (board is not null && board.Panels.Count == 4)
+        {
+            bool allHaveScores = true;
+            var scores = new int[4];
+            for (int i = 0; i < 4; i++)
+            {
+                if (board.Panels[i].Riichi)
+                    riichiCount++;
+                if (board.Panels[i].Score is { } sc)
+                    scores[i] = sc;
+                else
+                    allHaveScores = false;
+            }
+
+            if (board.Panels[MjConstants.SelfIndex].Score is { } selfSc)
+                ownScore = selfSc;
+            if (allHaveScores)
+                allScores = scores;
+        }
+
         return new EvalContext
         {
             SeatWind = seatWind,
@@ -699,6 +833,10 @@ internal sealed class LiveBoard
             DoraIndicators = board?.DoraIndicators,
             AkaByType = snap.AkaByType,
             MeldAka = snap.MeldAka,
+            OwnScore = ownScore,
+            AllScores = allScores,
+            IsQuickMatch = rules.IsQuickMatch,
+            RiichiSticks = riichiCount,
         };
     }
 
@@ -739,8 +877,10 @@ internal sealed class LiveBoard
 
         sb.Append(threats.Count).Append(':');
         foreach (ThreatInfo t in threats)
-            sb.Append(t.River.Count).Append('+').Append(t.PassThroughSafe.Count)
-              .Append('w').Append(t.SeatWind).Append(t.IsDealer ? 'D' : 'N').Append(',');
+            sb.Append(t.IsRiichi ? 'R' : 'O').Append(t.OpenMeldCount)
+              .Append(t.River.Count).Append('+').Append(t.PassThroughSafe.Count)
+              .Append('w').Append(t.SeatWind).Append(t.IsDealer ? 'D' : 'N')
+              .Append(t.IsIppatsuTurn ? 'I' : '_').Append(',');
         sb.Append('|').Append(offeredTile).Append('|');
 
         foreach (ActionOption o in actions)
@@ -777,12 +917,18 @@ internal sealed class LiveBoard
         Threats = Array.Empty<ThreatInfo>();
         Array.Clear(prevRiverLens);
         Array.Clear(riichiActive);
+        Array.Fill(riichiDeclareTile, -1);
+        Array.Fill(riichiTurn, -1);
+        Array.Clear(riichiIppatsu);
+        Array.Clear(prevOpenMeldCounts);
+        Array.Clear(prevScores);
         foreach (List<int> list in seatDiscardHistory)
             list.Clear();
         foreach (List<int> list in passThroughSafe)
             list.Clear();
         recentOpponentDiscards.Clear();
         riversSeeded = false;
+        prevFirstDora = -1;
         sawBetweenHands = false;
         lastDiscardTile = -1;
         lastActingSeat = -1;

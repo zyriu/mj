@@ -126,4 +126,30 @@ public class DiscardEvaluatorTests
 
         Assert.True(akaVal > plainVal);
     }
+
+    [Fact]
+    public void TwoShanten_ShapeLookahead_DoesNotDumpDoraForMinorUkeireGain()
+    {
+        // Indicator 1p -> 2p is dora. Hand is 2-shanten (123m + 78m + 56p + 13s + 44z + floating 2p dora + floating 8s).
+        // Proper shanten-scaled ShapeReference must keep the 2p dora rather than dumping it for 1 extra ukeire tile.
+        var ctx = new EvalContext { DoraIndicators = [Tiles.Index("1p")], RemainingDraws = 50 };
+        var ranked = Rank("12378m256p138s44z", ctx);
+
+        Assert.Equal(2, ranked[0].Option.Shanten);
+        Assert.NotEqual(Tiles.Index("2p"), ranked[0].Option.Tile);
+    }
+
+    [Fact]
+    public void OneShanten_PrefersCleanTenpaiPathOverFuritenPath()
+    {
+        // Symmetric 6-block 1-shanten: 888m + 888s + 22z + three symmetric ryanmens (45m, 45p, 45s = 14 tiles).
+        // Must cut from one ryanmen; with 3m in OwnRiver, 45m leads to a furiten 3m/6m wait -> must cut 4m or 5m.
+        int[] counts14 = Tiles.ParseCounts("45888m45p45888s22z");
+        var ctx = new EvalContext { Closed = true, SeatWind = 1, RoundWind = 0, RemainingDraws = 30 };
+
+        List<ScoredDiscard> ranked = DiscardEvaluator.Rank(counts14, null, null, ctx, EvalOptions.Default, ownRiver: [Tiles.Index("3m")]);
+        int top = ranked[0].Option.Tile;
+        Assert.True(top == Tiles.Index("4m") || top == Tiles.Index("5m"),
+            $"Expected cutting furiten 45m block, got {Tiles.Name(top)}");
+    }
 }

@@ -84,6 +84,74 @@ public sealed class PlacementEval
         return eval;
     }
 
+    private double otherwise = double.NaN;
+
+    /// <summary>
+    /// Expected value of the current hand when the local player neither wins nor deals in: the kernel's draws,
+    /// other players' self-draws and rons between other players, renormalised. This is the baseline a win or a
+    /// deal-in really replaces; <see cref="Neutral"/> ("nothing happens") overstates it for a leader and
+    /// understates it for a trailer. Computed on first use.
+    /// </summary>
+    public double Otherwise
+    {
+        get
+        {
+            if (double.IsNaN(otherwise))
+                otherwise = ComputeOtherwise();
+            return otherwise;
+        }
+    }
+
+    /// <summary><see cref="Neutral"/> minus <see cref="Otherwise"/>: add to a win gain and subtract from a deal-in loss to price them against the realistic baseline.</summary>
+    public double BaselineShift => Neutral - Otherwise;
+
+    private double ComputeOtherwise()
+    {
+        ReadOnlySpan<double> p = kernel.OutcomeProbabilities(dealerSeat);
+        ReadOnlySpan<int> changes = kernel.OutcomeChanges(dealerSeat);
+        int draws = kernel.OutcomeCount - 4 * kernel.Levels.Count * 4;
+        Span<int> next = stackalloc int[4];
+        double sum = 0, mass = 0;
+        for (int i = 0; i < p.Length; i++)
+        {
+            ReadOnlySpan<int> c = changes.Slice(i * 4, 4);
+            bool repeats;
+            if (i < draws)
+            {
+                // Dealer tenpai (gains at a draw) or nobody/everybody tenpai with the dealer among them.
+                repeats = (i & (1 << dealerSeat)) != 0;
+            }
+            else
+            {
+                int winner = -1, losers = 0;
+                for (int s = 0; s < 4; s++)
+                {
+                    if (c[s] > 0)
+                        winner = s;
+                    else if (c[s] < 0)
+                        losers++;
+                }
+
+                if (winner == self || (losers == 1 && c[self] < 0))
+                    continue;
+                repeats = winner == dealerSeat;
+            }
+
+            bool bust = false;
+            for (int s = 0; s < 4; s++)
+            {
+                next[s] = scores[s] + c[s];
+                if (next[s] < 0)
+                    bust = true;
+            }
+
+            sum += p[i] * ValueAfter(next, bust, repeats);
+            mass += p[i];
+        }
+
+        return mass > 0 ? sum / mass : Neutral;
+    }
+
     /// <summary>Value after the current hand ends with these changes. deltaByWind[w] = change for the player whose seat wind is w.</summary>
     public double AfterHand(ReadOnlySpan<int> deltaByWind, bool dealerRepeats)
     {
@@ -97,6 +165,11 @@ public sealed class PlacementEval
                 bust = true;
         }
 
+        return ValueAfter(next, bust, dealerRepeats);
+    }
+
+    private double ValueAfter(ReadOnlySpan<int> next, bool bust, bool dealerRepeats)
+    {
         ReadOnlySpan<double> weights = PlacementModel.RatingWeights;
         if (bust)
             return Terminal(next);

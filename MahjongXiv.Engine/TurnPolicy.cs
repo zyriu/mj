@@ -519,7 +519,7 @@ public static class TurnPolicy
             }
         }
 
-        if (input.Options.PlacementEv)
+        if (input.Options.PlacementRiichi)
         {
             PlacementEval pe = PlacementEval.Create(input.Context);
             if (pe.IsStateKnown && input.Context.IsLateMatch)
@@ -851,7 +851,7 @@ public static class TurnPolicy
         {
             double perDrawDealIn = riichiThreats > 0 ? 0.056 * Math.Min(2, threats.Count) : 0.038;
             double cumFutureDealIn = (1.0 - winProb * 0.60) * (1.0 - Math.Pow(1.0 - perDrawDealIn, expectedFutureDraws));
-            ongoingU = cumFutureDealIn * pe.DealInLoss((int)avgThreatLoss, primaryWind)
+            ongoingU = cumFutureDealIn * DealInU(pe, (int)avgThreatLoss, primaryWind)
                 + (1.0 - winProb) * pe.PointLoss(1000);
         }
         else
@@ -889,21 +889,30 @@ public static class TurnPolicy
 
             double loss = a.ExpectedLoss / a.DealInProbability;
             int wind = t.SeatWind is >= 0 and < 4 ? t.SeatWind : -1;
-            sum += a.DealInProbability * pe.DealInLoss((int)loss, wind);
+            sum += a.DealInProbability * DealInU(pe, (int)loss, wind);
         }
 
         one[0] = null!;
         return sum;
     }
 
-    /// <summary>Utility of a win: tsumo only, or a 60/40 ron/tsumo mix.</summary>
+    /// <summary>
+    /// Utility of a win (tsumo only, or a 60/40 ron/tsumo mix), measured against the hand going on without us
+    /// (<see cref="PlacementEval.Otherwise"/>) rather than against "nothing happens".
+    /// </summary>
     private static double WinU(PlacementEval pe, int points, bool tsumoOnly)
-        => tsumoOnly
+        => (tsumoOnly
             ? pe.WinGain(points, tsumo: true)
-            : 0.6 * pe.WinGain(points, tsumo: false) + 0.4 * pe.WinGain(points, tsumo: true);
+            : 0.6 * pe.WinGain(points, tsumo: false) + 0.4 * pe.WinGain(points, tsumo: true))
+            + pe.BaselineShift;
+
+    /// <summary>Utility lost by dealing in, measured against the hand going on without us. Never negative.</summary>
+    private static double DealInU(PlacementEval pe, int points, int winnerWind)
+        => Math.Max(0.0, pe.DealInLoss(points, winnerWind) - pe.BaselineShift);
+
 
     /// <summary>
-    /// Uncontested riichi vs dama in the late match, by expected rating utility (<see cref="EvalOptions.PlacementEv"/>).
+    /// Uncontested riichi vs dama in the late match, by expected rating utility (<see cref="EvalOptions.PlacementRiichi"/>).
     /// </summary>
     private static bool DecideRiichiByUtility(
         in EvaluatedOption choice,
@@ -920,7 +929,7 @@ public static class TurnPolicy
             ? Math.Clamp(tenpai.RiichiValue / (100.0 * tenpai.AvgPoints), 0.0, 0.90)
             : 0.0;
         // Extra deal-in exposure from being locked into tsumogiri.
-        double lockRisk = 0.07 * Math.Min(1.0, rem / 40.0) * pe.DealInLoss(5600, -1);
+        double lockRisk = 0.07 * Math.Min(1.0, rem / 40.0) * DealInU(pe, 5600, -1);
         double riichiU = pR * WinU(pe, tenpai.AvgPoints + bonus, tsumoOnly: choice.IsFuriten)
             - (1.0 - pR) * pe.PointLoss(1000)
             - lockRisk;
@@ -936,7 +945,7 @@ public static class TurnPolicy
         else
         {
             // No yaku without riichi: dama can only win by self-draw.
-            damaU = pR * 0.35 * pe.WinGain(tenpai.DamaTsumoAvgPoints + bonus, tsumo: true);
+            damaU = pR * 0.35 * WinU(pe, tenpai.DamaTsumoAvgPoints + bonus, tsumoOnly: true);
         }
 
         bool riichi = riichiU > damaU;

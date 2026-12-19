@@ -8,6 +8,8 @@ Against a riichi or other hard threat, a hand one tile from tenpai currently fol
 
 This step depends on Step 5's helpers (`ThreatCostU`, `WinU`) and Step 4's `PlacementEval`. It works whether or not `PlacementEv` was accepted: create the `PlacementEval` whenever **either** flag is on.
 
+**Pricing rule from the Step 5 review.** `WinU`, `ThreatCostU` and `DealInU` in `TurnPolicy` already price a win or a deal-in against "the hand goes on without us" (`PlacementEval.Otherwise`), not against "nothing happens" (`PlacementEval.Neutral`). Always go through these three helpers. Never call `pe.WinGain` or `pe.DealInLoss` directly in decision code: against `Neutral` a win is worth nothing to a leader in the last hand, which was the bug that made Step 5 fail its first gate. `PlacementRiichi` (the riichi/dama half of Step 5) was rejected and stays off; do not touch it.
+
 ## Where
 
 `TurnPolicy.DecideUnderThreat`, the block `if (offensive.Scored.Option.Shanten == 1) { … }` (the one computing `bestSafeOne` and `bestPushOne`).
@@ -50,7 +52,7 @@ immediateU   = ThreatCostU(cand tile, threats, input, seen, pe)
 
 avgThreatLoss = mean of threats[i].EstimatedLoss
 primaryWind   = seat wind of the threat with the largest EstimatedLoss (−1 if unknown)
-futureU      = 0.09 × (hardThreatCount >= 2 ? 1.6 : 1.0) × pe.DealInLoss((int)avgThreatLoss, primaryWind)
+futureU      = 0.09 × (hardThreatCount >= 2 ? 1.6 : 1.0) × DealInU(pe, (int)avgThreatLoss, primaryWind)
                // pushing a 1-shanten usually means pushing at least one more tile later
 
 pushU        = gainU − immediateU − futureU

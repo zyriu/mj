@@ -726,3 +726,34 @@ Engine tests: 178 passed, 0 failed (was 168). Simulator and plugin build: 0 warn
 - Test 6's expectations were recorded from the flag-off engine: the mangan-ryanmen scenario declares chasing riichi (`DeclareRiichi = true`); the chasing-riichi scenario stays dama on genbutsu 1z without folding. The originals did not assert these flags. Flag-off identity also holds from `vsbase 200 42` = 2.5000 ± 0.0000.
 - Test 4's hand (`3455m567p23467s99s`, only tenpai cut 5m) is dama 1,000 / riichi ~3,600 rather than "about 2,000". It is the cheapest single-live-middle-cut tenpai I found where the flag-on and flag-off engines disagree (flag off pushes).
 - Test 1 also checks that with `ScoreAwareness = false` the points path riichis but the utility path keeps dama, so the existing lead-protection rule cannot make the test pass on its own.
+
+### Review fix (after the step, 2026-12-20)
+Cause of the failure: the step's formulas (my spec, not the agent's code) priced a win and a deal-in against `PlacementEval.Neutral`, "the hand ends with no change". In the last hand that makes a win worth exactly 0 to the leader and overstates it for everyone else, because the real alternative to winning is another player winning or a draw.
+
+- MahjongXiv.Engine/PlacementEval.cs: `Otherwise` (lazy; kernel expectation of the current hand over draws, other players' self-draws and rons between other players) and `BaselineShift = Neutral − Otherwise`.
+- MahjongXiv.Engine/TurnPolicy.cs: `WinU` adds `BaselineShift`; new `DealInU = max(0, DealInLoss − BaselineShift)` used by `ThreatCostU`, `TenpaiPushU` and the riichi lock risk.
+- The riichi/dama half (Part D) moved to its own flag `EvalOptions.PlacementRiichi` (default false). `PlacementEv` is now Part C only (tenpai push/fold under a hard threat).
+- tests/MahjongXiv.Engine.Tests/PlacementEvTests.cs: riichi tests use `PlacementRiichi`; the old "leader folds cheap pinfu" test no longer describes correct play (winning ends the match in 1st) and is replaced by three tests: leader pushes the good wait silently (no riichi), leader folds the bad wait with a safe lead but pushes it when the riichi player overtakes on almost any win, and `Otherwise` is below `Neutral` for a leader and above it for last place. Engine tests: 180 passed, 0 failed.
+- docs/steps/STEP-06 and STEP-07: decision code must use `WinU` / `ThreatCostU` / `DealInU` (or add `pe.BaselineShift`), never raw `WinGain` / `DealInLoss`.
+
+Flag off: `vsbase 200 42` → `avg place:     2.5000 ± 0.0000   z = +0.00`.
+
+Diagnosis runs on non-gate seed 1001 (`ab 1500 1001`, one half disabled by a temporary switch, since removed):
+| Half | before the fix | after the fix |
+|---|---|---|
+| Part C only (push/fold) | z = +0.83 | z = +2.45 (avg place 2.4895 ± 0.0043) |
+| Part D only (riichi/dama) | z = −2.49 | z = −1.35 (avg place 2.5055 ± 0.0041, riichi 18.9%) |
+
+| Flag | zq | zf | zc | Verdict | Default now |
+|---|---|---|---|---|---|
+| PlacementEv (Part C only, new baseline) | +0.56 | +1.43 | +1.52 | REJECT (combined +1.40, needs 2.00) | false |
+| PlacementRiichi (Part D) | not gated: −1.35 on seed 1001 | | | REJECT | false |
+
+```
+### gate placementev=on
+gate zq: avg place:     2.4979 ± 0.0038   z = +0.56   score vs table: -99 ± 31
+gate zf: avg place:     2.4915 ± 0.0059   z = +1.43   score vs table: -113 ± 69
+gate zc: avg place:     2.4943 ± 0.0038   z = +1.52   score vs table: -99 ± 30
+GATE placementev=on: zq=+0.56 zf=+1.43 zc=+1.52 combined=+1.40  => REJECT
+```
+`PlacementEv` is positive in all four runs (about 0.005 better average place, +0.1 rating per game) while giving up about 100 points per match, which is what trading points for placement should look like. It misses the gate's bar, so the default stays off and the cumulative numbers above are unchanged. Open for the final review: turn it on anyway, or re-gate it together with Step 6.

@@ -114,10 +114,10 @@ Requires `PlacementEval` (Step 4). Create it inside the method only when the fla
 1. **Lead speed.** Today `allLastLead = ctx.IsAllLast && ctx.Placement() == 1` relaxes many thresholds. With the flag on, use
    `allLastLead = (ctx.IsAllLast && ctx.Placement() == 1) || (ctx.IsLateMatch && ctx.Placement() == 1 && ctx.MarginToLeader() >= 4000)`.
 2. **A win that does not help is not worth opening for.** When `pe.IsStateKnown && ctx.IsAllLast && !ctx.Dealer && ctx.Closed` and a route is about to return `Take = true` with post-call shanten 0: compute
-   `gain = 0.6 × pe.WinGain(points, tsumo: false) + 0.4 × pe.WinGain(points, tsumo: true)` with `points = sd.AvgWinPoints + ctx.Honba × 300 + ctx.RiichiSticks × 1000`.
-   If `gain < 0.5`, decline with reason `"win would not improve placement"`. (A dealer is excluded because a dealer win continues the match.)
+   `gain = 0.6 × pe.WinGain(points, tsumo: false) + 0.4 × pe.WinGain(points, tsumo: true) + pe.BaselineShift` with `points = sd.AvgWinPoints + ctx.Honba × 300 + ctx.RiichiSticks × 1000`.
+   If `gain < 0.5`, decline with reason `"win would not improve placement"`. (A dealer is excluded because a dealer win continues the match.) The `+ pe.BaselineShift` term is required: it prices the win against the hand going on without us (see `PlacementEval.Otherwise`, added in the Step 5 review). Without it a win is worth 0 to the leader and test (d) fails.
 
-Tests: (a) last hand, 4th, 9,000 behind 3rd, closed hand, 1,000-point yakuhai tenpai pon → decline with that reason; (b) same as dealer → take; (c) same hand in 2nd where 1,000 points does not change the place → decline; (d) same hand in 1st → take (ends the match); (e) third hand of a quick match, 1st by 6,000, a call the flag-off engine declines for lack of dora → take.
+Tests: (a) last hand, 4th, 9,000 behind 3rd, closed hand, 1,000-point yakuhai tenpai pon → decline with that reason; (b) same as dealer → take; (c) same hand in 2nd, 12,000 behind 1st and 12,000 ahead of 3rd, so neither the win nor an opponent's ordinary win changes the place → decline (if the engine takes it, print `gain` and report it instead of loosening the test); (d) same hand in 1st → take (ends the match); (e) third hand of a quick match, 1st by 6,000, a call the flag-off engine declines for lack of dora → take.
 
 Gate: `gate callplacement=on`.
 

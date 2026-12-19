@@ -9,6 +9,9 @@ public class PlacementEvTests
     private static readonly EvalOptions On = EvalOptions.Default with { PlacementEv = true };
     private static readonly EvalOptions Off = EvalOptions.Default with { PlacementEv = false };
 
+    /// <summary>The uncontested riichi/dama half has its own flag.</summary>
+    private static readonly EvalOptions RiichiOn = EvalOptions.Default with { PlacementRiichi = true };
+
     /// <summary>Quick match, self is South (non-dealer) unless told otherwise; AllScores[0] = self.</summary>
     private static EvalContext Ctx(int roundNumber, int[] scores, int remainingDraws = 30) => new()
     {
@@ -46,7 +49,7 @@ public class PlacementEvTests
         {
             Counts14 = Tiles.ParseCounts(TanyaoPinfu),
             Context = Ctx(3, [40000, 28000, 18000, 14000]),
-            Options = On,
+            Options = RiichiOn,
         };
 
         TurnDecision dec = TurnPolicy.Decide(input);
@@ -58,7 +61,7 @@ public class PlacementEvTests
 
         // Without the score-aware rule ladder the points path riichis here; the utility path alone keeps dama.
         TurnDecision ladderOff = TurnPolicy.Decide(input with { Options = Off with { ScoreAwareness = false } });
-        TurnDecision utilityOnly = TurnPolicy.Decide(input with { Options = On with { ScoreAwareness = false } });
+        TurnDecision utilityOnly = TurnPolicy.Decide(input with { Options = RiichiOn with { ScoreAwareness = false } });
         Assert.True(ladderOff.DeclareRiichi);
         Assert.False(utilityOnly.DeclareRiichi);
         Assert.True(utilityOnly.IsDama);
@@ -71,7 +74,7 @@ public class PlacementEvTests
         {
             Counts14 = Tiles.ParseCounts(TanyaoPinfu),
             Context = Ctx(3, [17000, 23000, 28000, 32000]),
-            Options = On,
+            Options = RiichiOn,
         });
 
         EvaluatedOption cut = Assert.Single(dec.Alternatives!, a => a.Scored.Option.Shanten == 0);
@@ -105,13 +108,16 @@ public class PlacementEvTests
     }
 
     [Fact]
-    public void LastHand_FirstPlaceLead_VsRiichi_FoldsCheapTenpaiOnLiveMiddle()
+    public void LastHand_FirstPlaceLead_VsRiichi_PushesCheapTenpaiSilently()
     {
+        // Winning anything ends the match in 1st, so the good-wait hand is pushed, but without paying a stick
+        // and locking the hand: the points path chases with riichi, the utility path stays dama.
         var input = new TurnInput
         {
             Counts14 = Tiles.ParseCounts(CheapPinfu),
             Context = Ctx(3, [36000, 26000, 20000, 18000]),
             Threats = [WestRiichi()],
+            RiichiAvailable = true,
             Options = On,
         };
 
@@ -122,14 +128,55 @@ public class PlacementEvTests
         Assert.Equal(1000, cut.Scored.Tenpai!.Value.DamaAvgPoints);
         Assert.Equal("Live mid", cut.Danger.Tag);
 
-        Assert.True(dec.IsFold);
-        Assert.NotEqual(Tiles.Index("5m"), dec.Discard);
+        Assert.False(dec.IsFold);
+        Assert.Equal(Tiles.Index("5m"), dec.Discard);
         Assert.False(dec.DeclareRiichi);
-        Assert.StartsWith("fold weak tenpai vs riichi", dec.Reason);
         Assert.EndsWith("[U]", dec.Reason);
 
-        // The points path pushes this hand; the fold comes from the utility path.
-        Assert.False(TurnPolicy.Decide(input with { Options = Off }).IsFold);
+        Assert.True(TurnPolicy.Decide(input with { Options = Off }).DeclareRiichi);
+    }
+
+    [Fact]
+    public void LastHand_FirstPlace_VsRiichi_BadWait_FoldsWithSafeLead_PushesWhenThreatOvertakesAnyway()
+    {
+        // Riichi-only 3s kanchan behind a dangerous live middle cut; West (index 1) is the riichi player.
+        TurnInput Input(int[] scores, EvalOptions options) => new()
+        {
+            Counts14 = Tiles.ParseCounts("1235m789p24888s11z"),
+            Context = Ctx(3, scores),
+            Threats = [WestRiichi()],
+            RiichiAvailable = true,
+            Options = options,
+        };
+
+        // 10,000 ahead: only a deal-in (or a big self-draw) costs 1st, so fold.
+        TurnDecision safeLead = TurnPolicy.Decide(Input([36000, 26000, 20000, 18000], On));
+        Assert.True(safeLead.IsFold);
+        Assert.StartsWith("fold weak tenpai vs riichi", safeLead.Reason);
+        Assert.EndsWith("[U]", safeLead.Reason);
+
+        // 2,000 ahead: almost any win by the riichi player takes 1st, so folding protects nothing. Push.
+        int[] thin = [31000, 29000, 22000, 18000];
+        TurnDecision thinLead = TurnPolicy.Decide(Input(thin, On));
+        Assert.False(thinLead.IsFold);
+        Assert.Equal(Tiles.Index("5m"), thinLead.Discard);
+        Assert.EndsWith("[U]", thinLead.Reason);
+
+        // The points path folds both.
+        Assert.True(TurnPolicy.Decide(Input(thin, Off)).IsFold);
+    }
+
+    [Fact]
+    public void Otherwise_IsBelowNeutralForLeader_AndAboveForLastPlace()
+    {
+        PlacementEval leader = PlacementEval.Create(Ctx(3, [31000, 29000, 22000, 18000]));
+        Assert.Equal(30.0, leader.Neutral);
+        Assert.True(leader.Otherwise < leader.Neutral - 5);
+        Assert.Equal(leader.Neutral - leader.Otherwise, leader.BaselineShift, 12);
+
+        PlacementEval last = PlacementEval.Create(Ctx(3, [18000, 19000, 30000, 33000]));
+        Assert.Equal(-30.0, last.Neutral);
+        Assert.True(last.Otherwise > last.Neutral);
     }
 
     [Fact]
@@ -222,7 +269,7 @@ public class PlacementEvTests
         Assert.False(input.Context.IsLateMatch);
 
         TurnDecision off = TurnPolicy.Decide(input with { Options = Off });
-        TurnDecision on = TurnPolicy.Decide(input with { Options = On });
+        TurnDecision on = TurnPolicy.Decide(input with { Options = RiichiOn with { PlacementEv = true } });
 
         Assert.Equal(off.Discard, on.Discard);
         Assert.Equal(off.DeclareRiichi, on.DeclareRiichi);

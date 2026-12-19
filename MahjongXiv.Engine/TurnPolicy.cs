@@ -197,7 +197,16 @@ public static class TurnPolicy
                 return Finish(safeOne, input, $"safe 1-shanten ({safeOne.Danger.Tag})", isFold: false, evaluated);
             }
 
-            if (bestPushOne >= 0)
+            if (input.Options.OneShantenPushEv)
+            {
+                int pushIdx = SelectOneShantenPushByUtility(evaluated, safest, hardThreatCount, threats, input);
+                if (pushIdx >= 0)
+                {
+                    EvaluatedOption pushOne = evaluated[pushIdx];
+                    return Finish(pushOne, input, $"push 1-shanten ({pushOne.Danger.Tag}, danger {pushOne.Danger.Score}) [U]", isFold: false, evaluated);
+                }
+            }
+            else if (bestPushOne >= 0)
             {
                 EvaluatedOption pushOne = evaluated[bestPushOne];
                 return Finish(pushOne, input, $"push high-value 1-shanten ({pushOne.Danger.Tag}, danger {pushOne.Danger.Score})", isFold: false, evaluated);
@@ -823,6 +832,91 @@ public static class TurnPolicy
 
         return MarkUtility(Fold(safest, evaluated, anyRiichi ? "fold weak tenpai vs riichi" : "fold weak tenpai vs open threat"));
     }
+
+    /// <summary>
+    /// 1-shanten push/fold against a hard threat by expected placement utility (<see cref="EvalOptions.OneShantenPushEv"/>).
+    /// Returns the index of the 1-shanten cut to push, or -1 to fold.
+    /// </summary>
+    private static int SelectOneShantenPushByUtility(
+        EvaluatedOption[] evaluated,
+        in EvaluatedOption safest,
+        int hardThreatCount,
+        IReadOnlyList<ThreatInfo> threats,
+        TurnInput input)
+    {
+        EvalContext ctx = input.Context;
+        int rem = ctx.RemainingDraws;
+        if (rem < OneShantenMinDraws || threats.Count == 0)
+            return -1;
+
+        PlacementEval pe = PlacementEval.Create(ctx);
+        int[] seen = input.Seen ?? input.Counts14;
+
+        int primaryWind = -1;
+        int primaryLoss = int.MinValue;
+        double lossSum = 0.0;
+        for (int i = 0; i < threats.Count; i++)
+        {
+            int loss = threats[i].EstimatedLoss;
+            lossSum += loss;
+            if (loss > primaryLoss)
+            {
+                primaryLoss = loss;
+                primaryWind = threats[i].SeatWind is >= 0 and < 4 ? threats[i].SeatWind : -1;
+            }
+        }
+
+        double avgThreatLoss = lossSum / threats.Count;
+        double futureU = OneShantenFutureFactor * (hardThreatCount >= 2 ? 1.6 : 1.0)
+            * DealInU(pe, (int)avgThreatLoss, primaryWind);
+
+        double unseenPool = Math.Max(18.0, rem + 53.0);
+        double ownDraws = Math.Min(rem, 24) / 4.0;
+        double finish = Math.Clamp(OneShantenFinishBase + OneShantenFinishPerDraw * rem, 0.05, 0.30);
+        if (hardThreatCount >= 2)
+            finish *= 0.6;
+        int bonus = ctx.Honba * 300 + ctx.RiichiSticks * 1000;
+
+        int bestIdx = -1;
+        double bestPushU = double.NegativeInfinity;
+        for (int i = 0; i < evaluated.Length; i++)
+        {
+            EvaluatedOption cand = evaluated[i];
+            if (cand.Scored.Option.Shanten != 1
+                || cand.Scored.AvgWinPoints <= 0
+                || cand.Scored.Option.UkeireCount < 4
+                || cand.Danger.DealInProbability > OneShantenMaxDealIn)
+            {
+                continue;
+            }
+
+            double pTenpai = 1.0 - Math.Pow(1.0 - Math.Min(1.0, cand.Scored.Option.UkeireCount / unseenPool), ownDraws);
+            double pWin = pTenpai * finish;
+            double gainU = pWin * WinU(pe, cand.Scored.AvgWinPoints + bonus, tsumoOnly: false);
+            double immediateU = ThreatCostU(cand.Scored.Option.Tile, threats, input, seen, pe);
+            double pushU = gainU - immediateU - futureU;
+            if (pushU > bestPushU)
+            {
+                bestPushU = pushU;
+                bestIdx = i;
+            }
+        }
+
+        if (bestIdx < 0)
+            return -1;
+
+        double foldU = -ThreatCostU(safest.Scored.Option.Tile, threats, input, seen, pe)
+            - pe.PointLoss((int)EstimateFoldDrain(threats, rem, riskAversion: 1.0));
+
+        return bestPushU >= foldU + OneShantenPushMargin ? bestIdx : -1;
+    }
+
+    private const int OneShantenMinDraws = 8;
+    private const double OneShantenMaxDealIn = 0.12;
+    private const double OneShantenFinishBase = 0.012;
+    private const double OneShantenFinishPerDraw = 0.0056;
+    private const double OneShantenFutureFactor = 0.09;
+    private const double OneShantenPushMargin = 0.10;
 
     /// <summary>Marks a decision made by the placement-utility path so logs can tell the paths apart.</summary>
     private static TurnDecision MarkUtility(TurnDecision decision)

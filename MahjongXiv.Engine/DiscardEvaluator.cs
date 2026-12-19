@@ -142,6 +142,7 @@ public sealed record EvalOptions
         ScoreAwareness = false,
         PlacementEv = false,
         PlacementRiichi = false,
+        OneShantenPushEv = false,
     };
 
     /// <summary>
@@ -182,6 +183,9 @@ public sealed record EvalOptions
 
     /// <summary>Decide uncontested late-match riichi vs dama by expected placement utility. Rejected by its gate; kept off.</summary>
     public bool PlacementRiichi { get; init; }
+
+    /// <summary>At 1-shanten against a hard threat, push or fold by expected placement utility instead of a fixed point cutoff.</summary>
+    public bool OneShantenPushEv { get; init; }
 }
 
 /// <summary>

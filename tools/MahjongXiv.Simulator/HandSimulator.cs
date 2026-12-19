@@ -128,6 +128,9 @@ internal sealed record HandOutcome
 
     /// <summary>Hand ended by an abortive draw: no payments, dealer keeps the seat, sticks stay on the table.</summary>
     public bool AbortiveDraw { get; init; }
+
+    /// <summary>Tenpai flags by seat at an exhaustive draw, else null.</summary>
+    public bool[]? TenpaiAtDraw { get; init; }
 }
 
 /// <summary>
@@ -578,11 +581,17 @@ internal static class HandSimulator
         Wall wall)
     {
         var allScores = new int[4];
+        var allWinds = new int[4];
         allScores[0] = currentScores[seat] + deltas[seat];
+        allWinds[0] = (seat - dealer + 4) % 4;
         int idx = 1;
         for (int s = 0; s < 4; s++)
-            if (s != seat)
-                allScores[idx++] = currentScores[s] + deltas[s];
+        {
+            if (s == seat)
+                continue;
+            allScores[idx] = currentScores[s] + deltas[s];
+            allWinds[idx++] = (s - dealer + 4) % 4;
+        }
 
         return new EvalContext
         {
@@ -597,6 +606,7 @@ internal static class HandSimulator
             MeldAka = p.MeldAka,
             OwnScore = allScores[0],
             AllScores = allScores,
+            AllSeatWinds = allWinds,
             RoundNumber = roundNumber,
             IsQuickMatch = isQuickMatch,
             Honba = honba,
@@ -790,6 +800,7 @@ internal static class HandSimulator
         {
             Deltas = deltas,
             ExhaustiveDraw = true,
+            TenpaiAtDraw = tenpai,
             DealerKeeps = tenpai[dealer],
             SticksLeft = pot,
             RiichiDeclared = declared,

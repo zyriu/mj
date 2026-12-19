@@ -55,6 +55,16 @@ internal sealed class SimStats
     }
 }
 
+/// <summary>Receives a callback at the start and end of every hand of a match (measurement modes only).</summary>
+internal interface IHandObserver
+{
+    /// <summary>A hand is about to start. <paramref name="dealershipsLeft"/> counts the current one.</summary>
+    void OnHandStart(int[] scores, int dealer, int dealershipsLeft);
+
+    /// <summary>A hand ended; <paramref name="honba"/> is the counter it was played with.</summary>
+    void OnHandEnd(HandOutcome outcome, int dealer, int honba);
+}
+
 /// <summary>Final standing of one match, by seat.</summary>
 internal readonly record struct MatchResult(int[] Scores, int[] Places);
 
@@ -69,7 +79,8 @@ internal static class MatchSimulator
     /// <summary>Hands per match that indicate a simulator bug if reached.</summary>
     public const int SafetyHandCap = 64;
 
-    public static MatchResult Play(SimPolicy[] policies, Random rng, SimStats stats, bool fullHanchan = false)
+    public static MatchResult Play(
+        SimPolicy[] policies, Random rng, SimStats stats, bool fullHanchan = false, IHandObserver? observer = null)
     {
         var scores = new int[4];
         Array.Fill(scores, StartScore);
@@ -89,7 +100,9 @@ internal static class MatchSimulator
 
             int roundWind = dealerships <= 4 ? 0 : 1;
             int roundNumber = dealerships - 1;
+            observer?.OnHandStart(scores, dealer, maxDealerships - dealerships + 1);
             HandOutcome outcome = HandSimulator.Play(dealer, roundWind, roundNumber, !fullHanchan, honba, policies, rng, pot, scores);
+            observer?.OnHandEnd(outcome, dealer, honba);
             hands++;
             stats.Hands++;
 

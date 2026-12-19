@@ -9,11 +9,13 @@ using MahjongXiv.Simulator;
 //   vsbase [n] [seed] [key=value ...]      Candidate vs 3x V4Baseline (frozen engine)
 //   lobby  [n] [seed] [key=value ...]      Candidate, then V4Baseline, vs FastCaller + AggroRiichi + Legacy; paired difference
 //   gate   key=value ... [prior] [scale=F] three ab runs and an ACCEPT/REJECT verdict
+//   calibrate       [n] [seed]             4x V4Baseline: one-hand outcome statistics for a PlacementKernel
+//   placement-check [n] [seed]             4x V4Baseline: PlacementModel calibration (reliability, ECE, log-loss)
 // Defaults: n = 100, seed = 42, mode = self. key = any EvalOptions property (case-insensitive), or legacy=on.
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
-string[] modes = ["self", "ab", "vsbase", "lobby", "gate"];
+string[] modes = ["self", "ab", "vsbase", "lobby", "gate", "calibrate", "placement-check"];
 var tokens = args.ToList();
 string mode = tokens.Count > 0 && modes.Contains(tokens[0].ToLowerInvariant()) ? tokens[0].ToLowerInvariant() : "self";
 if (tokens.Count > 0 && tokens[0].Equals(mode, StringComparison.OrdinalIgnoreCase))
@@ -113,6 +115,14 @@ switch (mode)
             $"GATE {label}: zq={Harness.Signed(q.Z, 2)} zf={Harness.Signed(f.Z, 2)} zc={Harness.Signed(c.Z, 2)} combined={Harness.Signed(Harness.Combined(q.Z, f.Z), 2)}  => {verdictText}");
         return verdict == GateVerdict.Reject ? 1 : 0;
     }
+
+    case "calibrate":
+        PlacementTools.Calibrate(matches, seed, full);
+        return 0;
+
+    case "placement-check":
+        PlacementTools.PlacementCheck(matches, seed, full);
+        return 0;
 
     default:
         RunSelfPlay(matches, seed, full);

@@ -29,6 +29,18 @@ internal static class LivePolicies
     /// <summary>The current default engine.</summary>
     public static readonly SimPolicy Shipped = Create("Shipped", EvalOptions.Default);
 
+    /// <summary>
+    /// The default options with every flag accepted since the frozen baseline turned back off.
+    /// Must play identically to <see cref="BaselinePolicies.V4Baseline"/>: when a step turns a flag on by default, add it here.
+    /// </summary>
+    public static readonly EvalOptions BaselineEquivalentOptions = EvalOptions.Default with
+    {
+        OneShantenPushEv = false,
+    };
+
+    /// <summary>The live engine configured to play exactly like the frozen baseline.</summary>
+    public static readonly SimPolicy BaselineEquivalent = Create("BaselineEquivalent", BaselineEquivalentOptions);
+
     private static SimTurn ToSimTurn(TurnDecision d)
     {
         int[] fallbacks = d.Alternatives is { } alts ? alts.Select(static o => o.Scored.Option.Tile).ToArray() : [];

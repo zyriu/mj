@@ -868,3 +868,8 @@ Engine tests: 187 passed, 0 failed (was 180). Simulator and plugin build: 0 warn
 - "1-live honor" means 3 copies seen including the one in hand (2 in other players' rivers). With 3 others visible plus ours it would be a dead honor.
 - `UkeireCount` from the engine can exceed the spec's "two ryanmen = 16" assumption. Before I added the pair, the shape without a pair reported 41, because draws that make a pair also count. The calibration targets (`pWin` ≈ 0.20 / 0.09 / 0.03) were checked by hand for 20 / 10 / 10-tile ukeire and match.
 - With the flag on, the old `bestPushOne` candidates are still computed in the loop but never used (left as is to keep the flag-off path byte-identical).
+
+### Review fix (after Step 06)
+- The simulator test `VsBase_IdenticalEnginesPlaceExactlyHalfEveryMatch` failed (47/48) once `OneShantenPushEv` became the default, because it compared the default engine with the frozen baseline. Added `LivePolicies.BaselineEquivalentOptions` / `BaselineEquivalent` (default options with accepted flags turned off) and pointed the test at it. Simulator tests: 48 passed.
+- `00-COMMON.md`: the flag-off check is now `ab 200 42`; the Finishing list requires running both test projects and keeping `BaselineEquivalentOptions` current.
+- Re-checked: engine tests 187 passed; plugin and simulator build clean; `vsbase 200 42 oneshantenpushev=off` → `2.5000 ± 0.0000`; baseline folder untouched.

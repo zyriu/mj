@@ -101,7 +101,7 @@ public class HarnessTests
     public void VsBase_IdenticalEnginesPlaceExactlyHalfEveryMatch()
     {
         SimPolicy v4 = BaselinePolicies.V4Baseline;
-        SeatRotatedResult r = Harness.RunSeatRotated("test", 20, 42, LivePolicies.Shipped, [v4, v4, v4], full: false);
+        SeatRotatedResult r = Harness.RunSeatRotated("test", 20, 42, LivePolicies.BaselineEquivalent, [v4, v4, v4], full: false);
         Assert.Equal(20, r.Places.Length);
         foreach (double place in r.Places)
             Assert.Equal(2.5, place);

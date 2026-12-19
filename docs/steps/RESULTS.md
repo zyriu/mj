@@ -91,3 +91,167 @@ Engine tests: 115 passed, 0 failed. Simulator tests: 16 passed, 0 failed. Simula
 - Already true before this step, not changed: when the riichi declaration tile is ronned, the declarer's stick has already been deducted and goes to the winner via the pot. Under standard rules the riichi is not established and the stick is returned.
 - The 64-hand safety cap counts every hand, including dealer repeats before all-last. A real match that long would throw; none did in the test or reference runs.
 - The termination test seeds use `new Random(20261219 + i*7919 (+1 for full))`, not Program's MatchRng (a top-level local function the tests cannot reach).
+
+## Step 02 — Frozen baseline, policy adapters, measurement harness   (commits 55a3ef1..the commit adding this section, 2026-12-19)
+
+### What changed
+- tools/MahjongXiv.Engine.Baseline/: byte-identical copy of MahjongXiv.Engine/*.cs at 6bcddb5, own csproj (AssemblyName MahjongXiv.Engine.Baseline, RootNamespace MahjongXiv.Engine), README, added to MahjongXiv.slnx under /tools/.
+- tools/MahjongXiv.Simulator/MahjongXiv.Simulator.csproj: references the baseline with `Aliases="Baseline"`.
+- tools/MahjongXiv.Simulator/Policies.cs: SimTurn/SimCall/SimKan, CallQuery/KanQuery, new SimPolicy; `Policies` keeps only Candidate and the reflective EvalOptions parser.
+- tools/MahjongXiv.Simulator/LivePolicies.cs: live-engine adapter (`Create`, `Shipped`).
+- tools/MahjongXiv.Simulator/BaselinePolicies.cs: field-by-field converters (EvalContext, ThreatInfo, Meld incl. IsOpen, TurnInput) and V4Baseline, Legacy, FastCaller, AggroRiichi on the frozen engine.
+- tools/MahjongXiv.Simulator/HandSimulator.cs: builds CallQuery/KanQuery; threat list extracted to `BuildThreats` and shared by turn and call queries; post-call fallback uses SimTurn.Fallbacks.
+- tools/MahjongXiv.Simulator/Harness.cs: seat-rotated runner, result block printer, paired difference, pure gate verdict function.
+- tools/MahjongXiv.Simulator/Program.cs: modes self/ab/vsbase/lobby/gate.
+- tools/MahjongXiv.Simulator/MatchSimulator.cs: Seconds/Thirds counters added; AdvancedRatingDelta and RatingSum removed.
+- tests/MahjongXiv.Simulator.Tests/HarnessTests.cs: option parsing, gate verdict boundaries, 20-match vsbase fidelity; csproj references the baseline with the same alias.
+
+### Baseline byte-identity check (output is empty)
+```
+$ for f in tools/MahjongXiv.Engine.Baseline/*.cs; do git show 6bcddb5:MahjongXiv.Engine/$(basename $f) | diff -q - $f; done
+```
+
+### Fidelity checks
+```
+### vsbase 200 42
+Candidate vs 3x V4Baseline (quick-east): 200 matches x 4 seats, seed 42, 4424 hands, 39.7s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 16.8%  deal-in 8.4% (avg 4857)  riichi 20.5%  call 18.6%  draws 31.5%
+
+### vsbase full 100 42
+Candidate vs 3x V4Baseline (hanchan): 100 matches x 4 seats, seed 42, 4308 hands, 50.2s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 17.2%  deal-in 8.8% (avg 4920)  riichi 21.6%  call 18.3%  draws 30.0%
+
+### ab 200 42
+Candidate vs 3x Shipped (quick-east): 200 matches x 4 seats, seed 42, 4424 hands, 40.9s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 16.8%  deal-in 8.4% (avg 4857)  riichi 20.5%  call 18.6%  draws 31.5%
+
+### self 300 42 (twice; `diff` of the two outputs shows only the timing line)
+self-play (quick-east): 300 matches, 1690 hands, seed 42, 15.5s (109.3 hands/s)
+  outcomes: 1121 wins (545 tsumo / 576 ron), 542 exhaustive draws (32.1%), 27 abortive draws (1.6%)
+  avg win: 6053 points, 3.23 han
+
+  seat  win%   deal%  avgDI  riichi%  call%  1st%   4th%   avgPlace  avgScore
+     0  16.4%   8.8%   5067    21.1%  18.1%  23.3%  26.0%      2.50     24977
+     1  16.6%   8.6%   4460    20.7%  18.8%  24.7%  22.0%      2.47     25710
+     2  16.3%   7.5%   4879    21.6%  17.9%  24.0%  24.7%      2.54     25043
+     3  17.2%   9.2%   5819    20.8%  19.2%  28.0%  27.3%      2.50     24269
+second run: self-play (quick-east): 300 matches, 1690 hands, seed 42, 13.9s (121.5 hands/s)
+
+### gate legacy=on scale=0.1  (exit code 1)
+candidate: legacy=on
+gate zq: Candidate vs 3x Shipped (quick-east): 200 matches x 4 seats, seed 42, 4416 hands, 36.9s
+  avg place:     2.5162 ± 0.0341   z = -0.48
+  places:        1st 24.6%  2nd 24.9%  3rd 24.8%  4th 25.8%
+  rating/game:   -0.32   (= 20 x (2.5 - avg place))
+  score vs table: -294 ± 349
+  win 17.2%  deal-in 11.0% (avg 5135)  riichi 27.7%  call 18.6%  draws 30.8%
+gate zf: Candidate vs 3x Shipped (hanchan): 100 matches x 4 seats, seed 42, 4229 hands, 29.8s
+  avg place:     2.5325 ± 0.0611   z = -0.53
+  places:        1st 25.2%  2nd 25.5%  3rd 20.0%  4th 29.2%
+  rating/game:   -0.65   (= 20 x (2.5 - avg place))
+  score vs table: -422 ± 844
+  win 17.9%  deal-in 11.3% (avg 5104)  riichi 28.5%  call 18.3%  draws 29.4%
+gate zc: Candidate vs 3x Shipped (quick-east): 200 matches x 4 seats, seed 7, 4344 hands, 29.6s
+  avg place:     2.4937 ± 0.0346   z = +0.18
+  places:        1st 25.8%  2nd 24.2%  3rd 24.9%  4th 25.1%
+  rating/game:   +0.13   (= 20 x (2.5 - avg place))
+  score vs table: +71 ± 267
+  win 17.3%  deal-in 9.8% (avg 4796)  riichi 27.8%  call 19.0%  draws 29.2%
+GATE legacy=on: zq=-0.48 zf=-0.53 zc=+0.18 combined=-0.71  => REJECT [NOT A VALID GATE: scale=0.1]
+
+### lobby 300 42  (the V4Baseline half is the new lobby reference)
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 300 matches x 4 seats, seed 42, 6683 hands, 48.2s
+  avg place:     2.4492 ± 0.0260   z = +1.96
+  places:        1st 24.4%  2nd 26.5%  3rd 28.8%  4th 20.2%
+  rating/game:   +1.02   (= 20 x (2.5 - avg place))
+  score vs table: +445 ± 247
+  win 18.2%  deal-in 8.0% (avg 5239)  riichi 20.7%  call 17.7%  draws 22.8%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 300 matches x 4 seats, seed 42, 6683 hands, 51.5s
+  avg place:     2.4492 ± 0.0260   z = +1.96
+  places:        1st 24.4%  2nd 26.5%  3rd 28.8%  4th 20.2%
+  rating/game:   +1.02   (= 20 x (2.5 - avg place))
+  score vs table: +445 ± 247
+  win 18.2%  deal-in 8.0% (avg 5239)  riichi 20.7%  call 17.7%  draws 22.8%
+  paired (Candidate - V4Baseline): avg place +0.0000 ± 0.0000   z = +0.00
+```
+
+### Flags
+| Flag | zq | zf | zc | Verdict | Default now |
+|---|---|---|---|---|---|
+| (none, harness only) | | | | | |
+
+### Cumulative (paste the simulator output lines)
+```
+### vsbase 2000 42
+Candidate vs 3x V4Baseline (quick-east): 2000 matches x 4 seats, seed 42, 44176 hands, 547.7s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 17.0%  deal-in 8.6% (avg 5049)  riichi 20.5%  call 19.1%  draws 30.8%
+
+### vsbase full 1000 42
+Candidate vs 3x V4Baseline (hanchan): 1000 matches x 4 seats, seed 42, 43444 hands, 418.6s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 17.2%  deal-in 8.6% (avg 5069)  riichi 20.7%  call 19.1%  draws 30.1%
+
+### lobby 1000 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 145.8s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 140.6s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+  paired (Candidate - V4Baseline): avg place +0.0000 ± 0.0000   z = +0.00
+
+### lobby full 500 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 137.4s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 132.8s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+  paired (Candidate - V4Baseline): avg place +0.0000 ± 0.0000   z = +0.00
+```
+
+self 300 42 speed: 109.3 hands/s (first run above; Step 1 reference 96.3)
+
+### Tests
+Engine tests: 115 passed, 0 failed. Simulator tests: 48 passed, 0 failed. Simulator, simulator tests and plugin build: 0 warnings, 0 errors.
+
+### Deviations and open questions
+- The baseline was extracted into the session scratch directory instead of `/tmp/mjx-baseline`; the copied files are byte-identical (check above).
+- The simulator test project needed its own `ProjectReference` to the baseline with `Aliases="Baseline"`: aliases do not flow through the transitive reference, and the duplicate type names broke compilation of existing tests (CS0433).
+- `gate legacy=on scale=0.1` says REJECT, but only weakly (zq −0.48, zf −0.53, zc +0.18). Legacy is not clearly worse than Shipped at this sample size against Shipped opponents.
+- In `lobby`, Candidate and V4Baseline are identical at this commit, so the paired difference is exactly 0 and both halves match line for line.
+- AggroRiichi's "best shanten after a discard" uses the baseline ShantenCalculator (it is part of that policy's decision).
+- `legacy=on` replaces all options seen before it on the command line; keys after it apply on top of Legacy.
+- The `vsbase 2000 42` timing (547.7s) is inflated: test builds and test runs shared the CPU during part of it.
+- Unknown arguments in any mode (not a mode word, `full`, `prior`, `key=value` or an integer) exit with code 2. `full` and the n/seed numbers are ignored by `gate`, which uses its fixed runs.

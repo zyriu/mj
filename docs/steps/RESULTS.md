@@ -757,3 +757,114 @@ gate zc: avg place:     2.4943 ± 0.0038   z = +1.52   score vs table: -99 ± 30
 GATE placementev=on: zq=+0.56 zf=+1.43 zc=+1.52 combined=+1.40  => REJECT
 ```
 `PlacementEv` is positive in all four runs (about 0.005 better average place, +0.1 rating per game) while giving up about 100 points per match, which is what trading points for placement should look like. It misses the gate's bar, so the default stays off and the cumulative numbers above are unchanged. Open for the final review: turn it on anyway, or re-gate it together with Step 6.
+
+## Step 06 — 1-shanten push/fold on placement utility   (commits e3a5699..the commit adding this section, 2026-12-20)
+
+### What changed
+- MahjongXiv.Engine/DiscardEvaluator.cs: `EvalOptions.OneShantenPushEv` (`false` in `Legacy`; default turned `true` after the gate).
+- MahjongXiv.Engine/TurnPolicy.cs: `SelectOneShantenPushByUtility` and its constants. In the 1-shanten block of `DecideUnderThreat`, the danger-0 rule runs first, unchanged. With the flag on, the utility push replaces the `minHighValue` push. Reason: `push 1-shanten (<tag>, danger <score>) [U]`. With the flag off, the old block runs unchanged.
+- tests/MahjongXiv.Engine.Tests/OneShantenPushTests.cs: 7 tests (scenarios 1–7).
+
+Flag-off equivalence before the gate: `vsbase 200 42` → `avg place:     2.5000 ± 0.0000   z = +0.00`.
+
+### Flags
+| Flag | zq | zf | zc | Verdict | Default now |
+|---|---|---|---|---|---|
+| OneShantenPushEv (spec constants, no retune) | +5.77 | +5.40 | +8.58 | ACCEPT (combined +7.90) | true |
+
+```
+candidate: oneshantenpushev=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44234 hands, 412.0s
+  avg place:     2.4600 ± 0.0069   z = +5.77
+  places:        1st 26.9%  2nd 25.0%  3rd 23.3%  4th 24.8%
+  rating/game:   +0.80   (= 20 x (2.5 - avg place))
+  score vs table: +384 ± 61
+  win 18.7%  deal-in 10.4% (avg 5169)  riichi 22.5%  call 19.0%  draws 28.8%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 43332 hands, 363.3s
+  avg place:     2.4327 ± 0.0125   z = +5.40
+  places:        1st 28.2%  2nd 24.8%  3rd 22.5%  4th 24.5%
+  rating/game:   +1.35   (= 20 x (2.5 - avg place))
+  score vs table: +895 ± 153
+  win 18.9%  deal-in 10.4% (avg 5179)  riichi 22.9%  call 19.0%  draws 28.1%
+gate zc: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 7, 43961 hands, 377.6s
+  avg place:     2.4361 ± 0.0074   z = +8.58
+  places:        1st 27.9%  2nd 25.0%  3rd 22.8%  4th 24.4%
+  rating/game:   +1.28   (= 20 x (2.5 - avg place))
+  score vs table: +460 ± 60
+  win 19.0%  deal-in 10.7% (avg 4932)  riichi 22.5%  call 19.6%  draws 27.6%
+GATE oneshantenpushev=on: zq=+5.77 zf=+5.40 zc=+8.58 combined=+7.90  => ACCEPT
+```
+
+`self 300 42` before and after the default change:
+```
+### before (flag off)
+self-play (quick-east): 300 matches, 1690 hands, seed 42, 16.1s (104.9 hands/s)
+  outcomes: 1121 wins (545 tsumo / 576 ron), 542 exhaustive draws (32.1%), 27 abortive draws (1.6%)
+  avg win: 6053 points, 3.23 han
+
+### after (flag on)
+self-play (quick-east): 300 matches, 1691 hands, seed 42, 17.8s (95.3 hands/s)
+  outcomes: 1254 wins (546 tsumo / 708 ron), 411 exhaustive draws (24.3%), 26 abortive draws (1.5%)
+  avg win: 6039 points, 3.21 han
+```
+Exhaustive draws 32.1% → 24.3%; wins 1121 → 1254 (rons 576 → 708, tsumo 545 → 546). This is the expected direction. In the gate, deal-in rose from about 8.6% to 10.4%, which the extra wins more than cover.
+
+### Cumulative (paste the simulator output lines)
+```
+### vsbase 2000 42
+Candidate vs 3x V4Baseline (quick-east): 2000 matches x 4 seats, seed 42, 44234 hands, 1459.2s
+  avg place:     2.4600 ± 0.0069   z = +5.77
+  places:        1st 26.9%  2nd 25.0%  3rd 23.3%  4th 24.8%
+  rating/game:   +0.80   (= 20 x (2.5 - avg place))
+  score vs table: +384 ± 61
+  win 18.7%  deal-in 10.4% (avg 5169)  riichi 22.5%  call 19.0%  draws 28.8%
+### vsbase full 1000 42
+Candidate vs 3x V4Baseline (hanchan): 1000 matches x 4 seats, seed 42, 43332 hands, 1446.1s
+  avg place:     2.4327 ± 0.0125   z = +5.40
+  places:        1st 28.2%  2nd 24.8%  3rd 22.5%  4th 24.5%
+  rating/game:   +1.35   (= 20 x (2.5 - avg place))
+  score vs table: +895 ± 153
+  win 18.9%  deal-in 10.4% (avg 5179)  riichi 22.9%  call 19.0%  draws 28.1%
+### lobby 1000 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22151 hands, 656.9s
+  avg place:     2.4487 ± 0.0144   z = +3.57
+  places:        1st 25.9%  2nd 25.8%  3rd 25.8%  4th 22.5%
+  rating/game:   +1.03   (= 20 x (2.5 - avg place))
+  score vs table: +299 ± 132
+  win 19.4%  deal-in 9.8% (avg 5335)  riichi 21.8%  call 18.6%  draws 21.3%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 617.6s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+  paired (Candidate - V4Baseline): avg place -0.0217 ± 0.0090   z = +2.42
+### lobby full 500 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21118 hands, 593.2s
+  avg place:     2.4275 ± 0.0223   z = +3.25
+  places:        1st 26.6%  2nd 25.6%  3rd 26.5%  4th 21.4%
+  rating/game:   +1.45   (= 20 x (2.5 - avg place))
+  score vs table: +548 ± 285
+  win 19.6%  deal-in 10.0% (avg 5312)  riichi 22.0%  call 18.5%  draws 20.0%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 600.5s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+  paired (Candidate - V4Baseline): avg place -0.0435 ± 0.0173   z = +2.52
+```
+(The four runs were started in parallel, so wall times are inflated. The vsbase runs match the gate's zq/zf lines exactly because Shipped and V4Baseline still play identically apart from this flag.)
+
+self 300 42 speed: 95.3 hands/s (Step 5: 101.4)
+
+### Tests
+Engine tests: 187 passed, 0 failed (was 180). Simulator and plugin build: 0 warnings, 0 errors.
+
+### Deviations and open questions
+- **Test 3 ("late → fold") contradicts the spec formula on the spec's own scenario.** `foldU` subtracts the fold drain (about 1.5 utility here). `pushU` has no matching term, though a push that does not win still suffers the opponent's tsumo and the no-tenpai payment. With a 1-live-honor cut (deal-in 1.2%), the formula therefore pushes at every depth down to the 8-draw floor. At 10 draws: pushU ≈ 0.51 − 0.15 − 1.15 = −0.79 against foldU ≈ −1.48. The gate was run on the formula exactly as specified and passed by a wide margin, so I kept it. Test 3 now checks lateness where it does apply: the same hand with no 1-live honor, whose safest 1-shanten cut is a 2-live yakuhai (deal-in 5.2%). It pushes with 46 draws left and folds to the genbutsu with 10. Open question for review: charge `(1 − pWin) × drain` on the push side too. That would fold more late; it would need its own gate.
+- **Test 4's lead is 10,000 over the riichi player (in 2nd), not 15,000.** With a 15,000 lead, a deal-in at the threat's estimated 5,600 cannot cost 1st, so `DealInU` is 0. The utility model then (correctly) pushes the near-safe cut. At 10,000 the deal-in loses 1st and the hand folds.
+- The spec's literal scenario 1 (no genbutsu in hand) makes "push" and "fold" discard the same 1-live honor; only `IsFold` differs. So the hands in tests 1, 3, 4 and 6 hold a genbutsu pair (99m) whose cut drops to 2-shanten, and fold and push discard different tiles. The ukeire is 15 (one ryanmen tile is visible), and the push hand's value is 5,516 — above the spec's "around 3,900–5,200" band. The test accepts 3,900–6,000.
+- "1-live honor" means 3 copies seen including the one in hand (2 in other players' rivers). With 3 others visible plus ours it would be a dead honor.
+- `UkeireCount` from the engine can exceed the spec's "two ryanmen = 16" assumption. Before I added the pair, the shape without a pair reported 41, because draws that make a pair also count. The calibration targets (`pWin` ≈ 0.20 / 0.09 / 0.03) were checked by hand for 20 / 10 / 10-tile ukeire and match.
+- With the flag on, the old `bestPushOne` candidates are still computed in the loop but never used (left as is to keep the flag-off path byte-identical).

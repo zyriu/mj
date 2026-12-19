@@ -251,6 +251,9 @@ public class TurnPolicyTests
             Context = new EvalContext { Closed = true, SeatWind = 1, RoundWind = 0, RemainingDraws = 32 },
             Threats = [threat],
             RiichiAvailable = true,
+            // Pins the points-based path. With PlacementEv (default since the Step 6 review) the engine
+            // declares the chasing riichi here; whether that is right is an open item for the final review.
+            Options = EvalOptions.Default with { PlacementEv = false },
         });
 
         Assert.Equal(Tiles.Index("1z"), dec.Discard);

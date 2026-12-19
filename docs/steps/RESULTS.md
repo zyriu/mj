@@ -873,3 +873,27 @@ Engine tests: 187 passed, 0 failed (was 180). Simulator and plugin build: 0 warn
 - The simulator test `VsBase_IdenticalEnginesPlaceExactlyHalfEveryMatch` failed (47/48) once `OneShantenPushEv` became the default, because it compared the default engine with the frozen baseline. Added `LivePolicies.BaselineEquivalentOptions` / `BaselineEquivalent` (default options with accepted flags turned off) and pointed the test at it. Simulator tests: 48 passed.
 - `00-COMMON.md`: the flag-off check is now `ab 200 42`; the Finishing list requires running both test projects and keeping `BaselineEquivalentOptions` current.
 - Re-checked: engine tests 187 passed; plugin and simulator build clean; `vsbase 200 42 oneshantenpushev=off` → `2.5000 ± 0.0000`; baseline folder untouched.
+
+### Review: PlacementEv re-gated on top of Step 06 → ACCEPT, default now true
+Opponents are the default engine with `OneShantenPushEv` on.
+```
+candidate: placementev=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44125 hands, 382.2s
+  avg place:     2.4856 ± 0.0046   z = +3.13
+  score vs table: -85 ± 38
+  win 19.0%  deal-in 10.7% (avg 5224)  riichi 22.6%  call 18.8%  draws 23.4%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42702 hands, 437.0s
+  avg place:     2.4787 ± 0.0070   z = +3.03
+  score vs table: +33 ± 78
+  win 19.2%  deal-in 10.5% (avg 5271)  riichi 23.1%  call 18.9%  draws 22.8%
+gate zc: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 7, 44084 hands, 365.1s
+  avg place:     2.4916 ± 0.0046   z = +1.83
+  score vs table: -129 ± 39
+  win 19.1%  deal-in 10.8% (avg 5017)  riichi 22.6%  call 19.4%  draws 22.7%
+GATE placementev=on: zq=+3.13 zf=+3.03 zc=+1.83 combined=+4.36  => ACCEPT
+```
+- `EvalOptions.PlacementEv` default → `true`; added to `LivePolicies.BaselineEquivalentOptions`. `PlacementRiichi` stays off.
+- `TurnPolicyTests.ChasingRiichi_SafeCutOnWeakBadWait_StaysDamaInsteadOfSuicideLock` now pins `PlacementEv = false`: with the flag on the engine declares the chasing riichi on that yakuless kanchan against a dealer riichi. Open item for the final review.
+- After the change: engine tests 187 passed, simulator tests 48 passed, plugin and simulator build clean, `vsbase 200 42 oneshantenpushev=off placementev=off` → `2.5000 ± 0.0000`.
+- `self 300 42`: 1690 hands, 1270 wins (548 tsumo / 722 ron), 394 exhaustive draws (23.3%), 105.1 hands/s.
+- The cumulative `vsbase`/`lobby` runs with both flags on were not re-run; Step 7 records them.

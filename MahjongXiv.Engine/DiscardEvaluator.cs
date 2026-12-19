@@ -178,8 +178,8 @@ public sealed record EvalOptions
     /// <summary>Adjust push/fold, riichi/dama, and calling based on match score, placement, and All-Last state.</summary>
     public bool ScoreAwareness { get; init; } = true;
 
-    /// <summary>Evaluate tenpai push/fold (and dama vs chasing riichi) under a hard threat by expected placement utility instead of raw points.</summary>
-    public bool PlacementEv { get; init; }
+    /// <summary>Evaluate tenpai push/fold (and dama vs chasing riichi) under a hard threat by expected placement utility instead of raw points. On by default since the re-gate after Step 6.</summary>
+    public bool PlacementEv { get; init; } = true;
 
     /// <summary>Decide uncontested late-match riichi vs dama by expected placement utility. Rejected by its gate; kept off.</summary>
     public bool PlacementRiichi { get; init; }

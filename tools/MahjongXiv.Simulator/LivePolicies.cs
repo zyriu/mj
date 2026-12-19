@@ -35,6 +35,7 @@ internal static class LivePolicies
     /// </summary>
     public static readonly EvalOptions BaselineEquivalentOptions = EvalOptions.Default with
     {
+        PlacementEv = false,
         OneShantenPushEv = false,
     };
 

@@ -104,7 +104,12 @@ public sealed class MainWindow : Window, IDisposable
         string round = ctx.RoundWind >= 0 ? EmjStrings.WindName(ctx.RoundWind) : "Round ?";
         string seat = EmjStrings.WindName(ctx.SeatWind);
         string kuitan = ctx.Kuitan ? "Kuitan ON" : "No Kuitan";
-        ImGui.TextColored(Styling.TextDim, $"{board.Rules.Label} · {round} · Seat {seat} · {kuitan} · ~{ctx.RemainingDraws} left");
+        string hand = LiveBoard.HandLabel(ctx.RoundNumber);
+        if (ctx.IsAllLast)
+            hand += " · all-last";
+        if (ctx.Honba > 0)
+            hand += $" · honba {ctx.Honba}";
+        ImGui.TextColored(Styling.TextDim, $"{board.Rules.Label} · {round} · {hand} · Seat {seat} · {kuitan} · ~{ctx.RemainingDraws} left");
 
         string threatBanner = BuildThreatBanner(board.Threats);
         if (board.Board is { DoraIndicators.Count: > 0 } b)

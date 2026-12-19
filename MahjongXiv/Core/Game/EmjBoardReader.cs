@@ -66,6 +66,9 @@ internal readonly record struct OpponentSeatMelds(
 internal sealed class BoardSnapshot
 {
     public required IReadOnlyList<IReadOnlyList<int>> Rivers { get; init; }
+
+    /// <summary>Per river slot: whether the slot's tile is a red five. Index-aligned with <see cref="Rivers"/>.</summary>
+    public required IReadOnlyList<IReadOnlyList<bool>> RiverAka { get; init; }
     public required IReadOnlyList<int> DoraIndicators { get; init; }
     public required IReadOnlyList<int> OpponentMeldTiles { get; init; }
     public required IReadOnlyList<OpponentSeatMelds> OpponentMeldsBySeat { get; init; }
@@ -297,8 +300,9 @@ internal static unsafe class EmjBoardReader
             return null;
 
         var rivers = new IReadOnlyList<int>[MjConstants.RiverNodeIds.Length];
+        var riverAka = new IReadOnlyList<bool>[MjConstants.RiverNodeIds.Length];
         for (int i = 0; i < rivers.Length; i++)
-            rivers[i] = ReadRiver(addon, MjConstants.RiverNodeIds[i].FirstSlot);
+            rivers[i] = ReadRiver(addon, MjConstants.RiverNodeIds[i].FirstSlot, out riverAka[i]);
 
         var dora = new List<int>();
         CollectTiles(addon->GetNodeById(MjConstants.DoraGroupNodeId), dora, depth: 0);
@@ -360,6 +364,7 @@ internal static unsafe class EmjBoardReader
         return new BoardSnapshot
         {
             Rivers = rivers,
+            RiverAka = riverAka,
             DoraIndicators = dora,
             OpponentMeldTiles = meldTiles,
             OpponentMeldsBySeat = oppMeldsBySeat,
@@ -372,24 +377,37 @@ internal static unsafe class EmjBoardReader
     public static int TryReadRoundWind()
         => TryGetAddon(out AtkUnitBase* addon) ? FindRoundWind(addon) : -1;
 
+    /// <summary>
+    /// Scan visible text nodes for the first round label <see cref="RoundLabel.TryParse"/> accepts, returning its
+    /// round wind (0-3) and hand number (1-4, or -1 when the label carries none). False when no label is on screen.
+    /// </summary>
+    public static bool TryReadRoundInfo(out int roundWind, out int kyoku)
+    {
+        roundWind = -1;
+        kyoku = -1;
+        return TryGetAddon(out AtkUnitBase* addon)
+            && addon->RootNode != null
+            && FindRoundInfoNode(addon->RootNode, depth: 0, out roundWind, out kyoku);
+    }
+
     private static int FindRoundWind(AtkUnitBase* addon)
     {
         if (addon->RootNode == null)
             return -1;
-        return FindRoundWindNode(addon->RootNode, depth: 0);
+        return FindRoundInfoNode(addon->RootNode, depth: 0, out int wind, out _) ? wind : -1;
     }
 
-    private static int FindRoundWindNode(AtkResNode* node, int depth)
+    private static bool FindRoundInfoNode(AtkResNode* node, int depth, out int roundWind, out int kyoku)
     {
+        roundWind = -1;
+        kyoku = -1;
         if (node == null || depth > MjConstants.NodeWalkMaxDepth || !node->IsVisible())
-            return -1;
+            return false;
 
         if (node->Type == NodeType.Text)
         {
             string text = ((AtkTextNode*)node)->NodeText.ToString();
-            if (EmjStrings.TryParseRoundWind(text, out int wind))
-                return wind;
-            return -1;
+            return RoundLabel.TryParse(text, out roundWind, out kyoku);
         }
 
         if ((int)node->Type >= 1000)
@@ -400,33 +418,34 @@ internal static unsafe class EmjBoardReader
                 AtkUldManager* uld = &component->UldManager;
                 for (int i = 0; i < uld->NodeListCount; i++)
                 {
-                    int found = FindRoundWindNode(uld->NodeList[i], depth + 1);
-                    if (found >= 0)
-                        return found;
+                    if (FindRoundInfoNode(uld->NodeList[i], depth + 1, out roundWind, out kyoku))
+                        return true;
                 }
-                return -1;
+                return false;
             }
         }
 
         for (AtkResNode* child = node->ChildNode; child != null; child = child->PrevSiblingNode)
         {
-            int found = FindRoundWindNode(child, depth + 1);
-            if (found >= 0)
-                return found;
+            if (FindRoundInfoNode(child, depth + 1, out roundWind, out kyoku))
+                return true;
         }
 
-        return -1;
+        return false;
     }
 
     /// <summary>
     /// Read one discard river in order: slot 0 is FirstSlot, slot k is FirstSlot*10000+k.
     /// Scans all 24 slots without breaking on a hidden/empty gap so called-out tiles or rotated
-    /// riichi slots cannot truncate the remainder of the river.
+    /// riichi slots cannot truncate the remainder of the river. <paramref name="aka"/> is index-aligned with the
+    /// result and records whether the slot's first tile image is a red-five icon.
     /// </summary>
-    private static IReadOnlyList<int> ReadRiver(AtkUnitBase* addon, uint firstSlot)
+    private static IReadOnlyList<int> ReadRiver(AtkUnitBase* addon, uint firstSlot, out IReadOnlyList<bool> aka)
     {
         var tiles = new List<int>();
+        var akaFlags = new List<bool>();
         var slotTiles = new List<int>();
+        var slotAkaFlags = new List<bool>();
 
         for (int k = 0; k <= MjConstants.RiverMaxSlots; k++)
         {
@@ -436,13 +455,17 @@ internal static unsafe class EmjBoardReader
                 continue;
 
             slotTiles.Clear();
-            CollectTiles(node, slotTiles, depth: 0);
+            slotAkaFlags.Clear();
+            int slotAka = 0;
+            CollectTilesWithAka(node, slotTiles, ref slotAka, depth: 0, slotAkaFlags);
             if (slotTiles.Count == 0)
                 continue;
 
             tiles.Add(slotTiles[0]);
+            akaFlags.Add(slotAkaFlags[0]);
         }
 
+        aka = akaFlags;
         return tiles;
     }
 
@@ -590,7 +613,12 @@ internal static unsafe class EmjBoardReader
         CollectTilesWithAka(node, tiles, ref ignored, depth);
     }
 
-    private static void CollectTilesWithAka(AtkResNode* node, List<int> tiles, ref int akaCount, int depth)
+    /// <param name="node">Root of the walk.</param>
+    /// <param name="tiles">Receives each decoded tile in walk order.</param>
+    /// <param name="akaCount">Incremented for every red-five icon.</param>
+    /// <param name="depth">Current walk depth.</param>
+    /// <param name="akaFlags">Optional: receives one red-five flag per entry added to <paramref name="tiles"/>.</param>
+    private static void CollectTilesWithAka(AtkResNode* node, List<int> tiles, ref int akaCount, int depth, List<bool>? akaFlags = null)
     {
         if (!IsEffectivelyVisible(node) || depth > MjConstants.NodeWalkMaxDepth)
             return;
@@ -601,6 +629,7 @@ internal static unsafe class EmjBoardReader
             if (EmjTiles.TryFromTexturePath(path, out int tile, out bool isAka))
             {
                 tiles.Add(tile);
+                akaFlags?.Add(isAka);
                 if (isAka)
                     akaCount++;
             }
@@ -614,13 +643,13 @@ internal static unsafe class EmjBoardReader
             {
                 AtkUldManager* uld = &component->UldManager;
                 for (int i = 0; i < uld->NodeListCount; i++)
-                    CollectTilesWithAka(uld->NodeList[i], tiles, ref akaCount, depth + 1);
+                    CollectTilesWithAka(uld->NodeList[i], tiles, ref akaCount, depth + 1, akaFlags);
                 return;
             }
         }
 
         for (AtkResNode* child = node->ChildNode; child != null; child = child->PrevSiblingNode)
-            CollectTilesWithAka(child, tiles, ref akaCount, depth + 1);
+            CollectTilesWithAka(child, tiles, ref akaCount, depth + 1, akaFlags);
     }
 
     /// <summary>Hand tile node -> button (NodeList[0]) -> image (NodeList[ImageIndex]) -> texture path, visibility- and alpha-checked at every step.</summary>

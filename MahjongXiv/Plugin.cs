@@ -43,7 +43,7 @@ public sealed class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(MjConstants.PrimaryCommand, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle the advisor window. /mj on|off|toggle, /mj highlight [on|off]. Read-only debug: dump|tree|board|state|melds|values|options.",
+            HelpMessage = "Toggle the advisor window. /mj on|off|toggle, /mj highlight [on|off]. Read-only debug: dump|tree|board|state|melds|values|options|round.",
         });
         CommandManager.AddHandler(MjConstants.AliasCommand, new CommandInfo(OnCommand)
         {
@@ -115,6 +115,9 @@ public sealed class Plugin : IDalamudPlugin
                 break;
             case "options":
                 EmjAddonDumper.DumpOptions();
+                break;
+            case "round":
+                MjLog.Info($"Match progress: {liveBoard.DescribeProgress()}");
                 break;
             default:
                 ToggleMainUi();

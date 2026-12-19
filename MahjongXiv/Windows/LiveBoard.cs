@@ -74,6 +74,16 @@ internal sealed class LiveBoard
     private bool sawBetweenHands;
     private int cachedRoundWind = -1;
 
+    // Match progress across hands (dealership index, honba, carried riichi sticks) and per-hand evidence for it.
+    private readonly MatchProgressTracker progress = new();
+    private bool handHadDiscards;
+    private int lastRemainingDraws = 70;
+    private int riichiSeenThisHand;
+    private bool handStartPending = true;
+    private int labelRoundWind = -1, labelKyoku = -1;
+    private bool lastDiscardIsAka;
+    private bool tileCountMismatchLogged;
+
     // Signature cache to avoid re-running the EV solver on unchanged frames.
     private string lastSignature = string.Empty;
 
@@ -110,6 +120,9 @@ internal sealed class LiveBoard
     public TenpaiSummary? WaitTenpai { get; private set; }
     public bool WaitFuriten { get; private set; }
 
+    /// <summary>Whether the latest tracked opponent discard (<c>lastDiscardTile</c>) was a red five. Not consumed yet.</summary>
+    public bool LastDiscardIsAka => lastDiscardIsAka;
+
     /// <summary>Discard tracked river/riichi deltas (called when pausing or after long polling gaps).</summary>
     public void Reset() => ResetTableState();
 
@@ -143,6 +156,7 @@ internal sealed class LiveBoard
         else if (Phase == BoardPhase.OurTurn)
         {
             lastDiscardTile = -1; // prevent stale opponent discard from surviving into a later call offer
+            lastDiscardIsAka = false;
             recentOpponentDiscards.Clear();
         }
 
@@ -171,6 +185,7 @@ internal sealed class LiveBoard
         if (Board is not null)
         {
             TrackBoardDeltas(Board);
+            TrackHandProgress(Board);
 
             if (Phase != BoardPhase.BetweenHands
                 && !Rules.IsQuickMatch
@@ -229,7 +244,15 @@ internal sealed class LiveBoard
         {
             int expectedConcealed = 14 - 3 * snap.MeldCount;
             if (snap.TilesRead != expectedConcealed)
+            {
+                if (!tileCountMismatchLogged)
+                {
+                    tileCountMismatchLogged = true;
+                    MjLog.Info($"Own turn tile count mismatch: expected {expectedConcealed}, read {snap.TilesRead}, "
+                        + $"melds {snap.MeldCount}, slots [{string.Join(",", snap.SlotTiles)}]");
+                }
                 return;
+            }
 
             bool afterCall = State == 28;
             bool hasTsumoOption = HasOption(actions, "Tsumo");
@@ -516,6 +539,16 @@ internal sealed class LiveBoard
             lastDiscardTile = -1;
             lastActingSeat = -1;
             cachedRoundWind = -1;
+
+            if (handHadDiscards)
+                progress.OnHandEnd(exhaustiveDraw: lastRemainingDraws <= 1, riichiSeenThisHand);
+            handHadDiscards = false;
+            riichiSeenThisHand = 0;
+            lastRemainingDraws = 70;
+            handStartPending = true;
+            labelRoundWind = labelKyoku = -1;
+            lastDiscardIsAka = false;
+            tileCountMismatchLogged = false;
         }
 
         // Detect any new opponent open meld (cancels ippatsu across all seats).
@@ -549,6 +582,7 @@ internal sealed class LiveBoard
 
             bool selfGrew = false;
             int oppGrowingCount = 0;
+            bool lastRecentAka = false;
             for (int g = 0; g < growingCount; g++)
             {
                 int seat = growingSeats[g];
@@ -561,13 +595,18 @@ internal sealed class LiveBoard
                 for (int k = prevRiverLens[seat]; k < river.Count; k++)
                 {
                     int tile = river[k];
+                    bool isAka = RiverSlotIsAka(board, seat, k);
                     seatDiscardHistory[seat].Add(tile);
                     if (seat != MjConstants.SelfIndex)
+                    {
                         recentOpponentDiscards.Add(tile);
+                        lastRecentAka = isAka;
+                    }
 
                     if (ordered)
                     {
                         lastDiscardTile = seat != MjConstants.SelfIndex ? tile : -1;
+                        lastDiscardIsAka = seat != MjConstants.SelfIndex && isAka;
                         lastActingSeat = seat;
                     }
 
@@ -592,6 +631,7 @@ internal sealed class LiveBoard
                     : oppGrowingCount == 1 && recentOpponentDiscards.Count > 0
                         ? recentOpponentDiscards[^1]
                         : -1;
+                lastDiscardIsAka = lastDiscardTile >= 0 && lastRecentAka;
                 lastActingSeat = -1;
             }
         }
@@ -638,6 +678,67 @@ internal sealed class LiveBoard
 
         riversSeeded = true;
     }
+
+    private static bool RiverSlotIsAka(BoardSnapshot board, int seat, int k)
+        => seat >= 0 && seat < board.RiverAka.Count
+            && k >= 0 && k < board.RiverAka[seat].Count
+            && board.RiverAka[seat][k];
+
+    /// <summary>
+    /// Collect per-hand evidence (wall depth, riichi count) while discards are on the table, and interpret the
+    /// first readable state of a new hand for <see cref="progress"/>. Runs after <see cref="TrackBoardDeltas"/>,
+    /// which closes the previous hand on reset.
+    /// </summary>
+    private void TrackHandProgress(BoardSnapshot board)
+    {
+        if (board.TotalRiverTiles >= 1)
+        {
+            lastRemainingDraws = board.EstimatedRemainingDraws;
+            int riichiNow = 0;
+            foreach (PlayerPanel panel in board.Panels)
+                if (panel.Riichi)
+                    riichiNow++;
+            riichiSeenThisHand = Math.Max(riichiSeenThisHand, riichiNow);
+            handHadDiscards = true;
+        }
+
+        if (!handStartPending || Phase == BoardPhase.BetweenHands || board.Panels.Count <= MjConstants.SelfIndex)
+            return;
+
+        int selfWind = EmjStrings.WindToIndex(board.Panels[MjConstants.SelfIndex].Wind);
+        if (selfWind is < 0 or > 3)
+            return;
+
+        if (EmjBoardReader.TryReadRoundInfo(out int labelWind, out int kyoku))
+        {
+            labelRoundWind = labelWind;
+            labelKyoku = kyoku;
+        }
+
+        var scores = new int?[4];
+        for (int i = 0; i < scores.Length && i < board.Panels.Count; i++)
+            scores[i] = board.Panels[i].Score;
+
+        progress.OnHandStart(selfWind, scores, Rules.IsQuickMatch, labelRoundWind, labelKyoku);
+        handStartPending = false;
+    }
+
+    /// <summary>One-line description of the tracked match progress, for the <c>/mj round</c> debug command.</summary>
+    public string DescribeProgress()
+    {
+        var probe = new EvalContext { RoundNumber = progress.DealershipIndex, IsQuickMatch = Rules.IsQuickMatch };
+        int selfWind = Board is { Panels.Count: > MjConstants.SelfIndex } b
+            ? EmjStrings.WindToIndex(b.Panels[MjConstants.SelfIndex].Wind)
+            : -1;
+        return $"dealership={progress.DealershipIndex} ({HandLabel(progress.DealershipIndex)}) honba={progress.Honba} "
+            + $"carriedSticks={progress.CarriedSticks} hasHand={progress.HasHand} pendingStart={handStartPending} "
+            + $"label={labelRoundWind}/{labelKyoku} quick={Rules.IsQuickMatch} allLast={probe.IsAllLast} "
+            + $"lateMatch={probe.IsLateMatch} seatWind={selfWind} ({EmjStrings.WindName(selfWind)})";
+    }
+
+    /// <summary>"East 3" for a dealership index, or "hand ?" when it is unknown.</summary>
+    public static string HandLabel(int dealershipIndex)
+        => dealershipIndex >= 0 ? $"{EmjStrings.WindName(dealershipIndex / 4)} {dealershipIndex % 4 + 1}" : "hand ?";
 
     /// <summary>
     /// Order seats whose rivers grew in the same poll tick into chronological turn order
@@ -771,6 +872,7 @@ internal sealed class LiveBoard
         {
             RoundWindSetting.East => 0,
             RoundWindSetting.South => 1,
+            _ when progress.DealershipIndex >= 0 => progress.DealershipIndex / 4,
             _ => cachedRoundWind >= 0
                 ? cachedRoundWind
                 : board is { RoundWind: >= 0 }
@@ -836,7 +938,9 @@ internal sealed class LiveBoard
             OwnScore = ownScore,
             AllScores = allScores,
             IsQuickMatch = rules.IsQuickMatch,
-            RiichiSticks = riichiCount,
+            RoundNumber = progress.DealershipIndex,
+            Honba = progress.Honba,
+            RiichiSticks = riichiCount + progress.CarriedSticks,
         };
     }
 
@@ -860,7 +964,8 @@ internal sealed class LiveBoard
           .Append('+').Append(snap.MeldAka).Append('#').Append(snap.MeldCount).Append(ctx.Closed ? 'C' : 'O')
           .Append('#').Append(snap.SlotTiles[13]).Append('|')
           .Append(ctx.SeatWind).Append(',').Append(ctx.RoundWind).Append(',').Append(ctx.Kuitan ? 1 : 0)
-          .Append(',').Append(ctx.RemainingDraws).Append('|');
+          .Append(',').Append(ctx.RemainingDraws)
+          .Append(',').Append(ctx.RoundNumber).Append(',').Append(ctx.Honba).Append('|');
 
         if (board is not null)
         {
@@ -933,6 +1038,14 @@ internal sealed class LiveBoard
         lastDiscardTile = -1;
         lastActingSeat = -1;
         cachedRoundWind = -1;
+        progress.Reset();
+        handHadDiscards = false;
+        lastRemainingDraws = 70;
+        riichiSeenThisHand = 0;
+        handStartPending = true;
+        labelRoundWind = labelKyoku = -1;
+        lastDiscardIsAka = false;
+        tileCountMismatchLogged = false;
         lastSignature = string.Empty;
         ClearAdvice();
     }

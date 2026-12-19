@@ -1,3 +1,5 @@
+using MahjongXiv.Engine;
+
 namespace MahjongXiv.Core.Game;
 
 /// <summary>
@@ -38,34 +40,10 @@ internal static class EmjStrings
     /// <summary>
     /// Parse a round-indicator label such as "East 1", "South 2", "East Round", or "South Round".
     /// Requires a round suffix/number so bare seat-wind labels ("East", "South") never false-match.
+    /// Thin wrapper over <see cref="RoundLabel.TryParse"/>.
     /// </summary>
     public static bool TryParseRoundWind(string? text, out int roundWind)
-    {
-        roundWind = -1;
-        if (string.IsNullOrWhiteSpace(text))
-            return false;
-
-        string trimmed = text.Trim();
-        for (int i = 0; i < Canonical.Length; i++)
-        {
-            string word = Canonical[i];
-            if (!trimmed.StartsWith(word, StringComparison.OrdinalIgnoreCase) || trimmed.Length <= word.Length)
-                continue;
-
-            char sep = trimmed[word.Length];
-            if (sep is not (' ' or '-' or ':'))
-                continue;
-
-            string rest = trimmed[(word.Length + 1)..].TrimStart();
-            if (rest.Length > 0 && (char.IsDigit(rest[0]) || rest.StartsWith("Round", StringComparison.OrdinalIgnoreCase)))
-            {
-                roundWind = i;
-                return true;
-            }
-        }
-
-        return false;
-    }
+        => RoundLabel.TryParse(text, out roundWind, out _);
 
     /// <summary>Whether a panel text is a riichi badge in a recognized client language.</summary>
     public static bool IsRiichi(string? text)

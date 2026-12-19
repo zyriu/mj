@@ -24,3 +24,23 @@ This plugin is strictly read-only — it never fires callbacks or hooks game fun
 
 ## 4. Call labels
 - [ ] When a call or self-action popup is visible (state `15`, `6`, or `30`), run `/mj options` to confirm button labels (`Ron`, `Tsumo`, `Pon`, `Chi`, `Riichi`, `Kan`, `Nine`, `Pass`) are read cleanly from `AtkValues[7+]`.
+
+## 5. Hand tracking
+- [ ] Open the advisor **before East 1** starts (all four scores must still read 25,000 on the first hand the plugin sees; joining later leaves the hand index unknown).
+- [ ] On East 1, run `/mj round`. Expected: `dealership=0 (East 1) honba=0 carriedSticks=0 hasHand=True pendingStart=False`, `seatWind` equal to your panel wind.
+- [ ] After every hand, once the next hand has started, run `/mj round` again. Expected:
+  - Dealer won or the dealer repeated: same `dealership`, `honba` +1.
+  - Dealership passed after a win: `dealership` +1, `honba=0`, `carriedSticks=0`.
+  - Dealership passed after an exhaustive draw: `dealership` +1, `honba` +1, `carriedSticks` + the number of riichi declared that hand.
+  - `allLast=True` on East 4 (Quick) or South 4 (Full); `lateMatch=True` from East 3 (Quick) or South 2 (Full).
+- [ ] The advisor window's table line (with "Show table context & threats" on) shows the same hand label, e.g. `East 3 · honba 1`.
+- [ ] If the index is wrong, report: the `/mj round` line of this hand and of the previous hand, how the previous hand ended (win by whom, draw, abortive draw), and the four seat winds from `/mj state`. If it is `-1` (`hand ?`) although you opened the plugin before East 1, report the `/mj round` and `/mj state` output of the first hand.
+
+## 6. Round label
+- [ ] If `/mj round` prints `label=-1/-1` on every hand, run `/mj board` mid-hand and report any text node that names the round or hand number (for example `East 2`, `South Round`, or a localized equivalent), with its node id.
+
+## 7. Own concealed kan
+- [ ] Right after declaring a concealed kan (ankan), run `/mj melds` and report the tile count shown for that meld group and the decoded tiles. Also note whether the log printed `Own turn tile count mismatch` on that turn, with its line.
+
+## 8. Red-five discards
+- [ ] When an opponent discards a red five that you could call (pon/chi), note whether the advice mentions it. The tracker records it from this step on; the advice uses it only after Step 7.

@@ -4,8 +4,14 @@ internal sealed class SimStats
 {
     public int Hands;
     public int Draws;
+
+    /// <summary>Hands ended by an abortive draw (triple ron, four kans, nine terminals).</summary>
+    public int Abortive;
     public int Tsumos;
     public int Rons;
+
+    /// <summary>Number of winning hands (a double ron adds 2).</summary>
+    public int WinCount;
     public long WinPointsTotal;
     public long WinHanTotal;
     public readonly int[] Wins = new int[4];
@@ -33,6 +39,8 @@ internal sealed class SimStats
     {
         Hands += other.Hands;
         Draws += other.Draws;
+        Abortive += other.Abortive;
+        WinCount += other.WinCount;
         Tsumos += other.Tsumos;
         Rons += other.Rons;
         WinPointsTotal += other.WinPointsTotal;
@@ -59,11 +67,14 @@ internal readonly record struct MatchResult(int[] Scores, int[] Places);
 
 /// <summary>
 /// Plays an East-only quick match (4 dealerships) or full East+South hanchan (8 dealerships),
-/// with honba, dealer repeats, and bust termination.
+/// with honba, dealer repeats, all-last early ending, and bust termination.
 /// </summary>
 internal static class MatchSimulator
 {
     public const int StartScore = 25000;
+
+    /// <summary>Hands per match that indicate a simulator bug if reached.</summary>
+    public const int SafetyHandCap = 64;
 
     public static MatchResult Play(SimPolicy[] policies, Random rng, SimStats stats, bool fullHanchan = false)
     {
@@ -71,7 +82,6 @@ internal static class MatchSimulator
         Array.Fill(scores, StartScore);
 
         int maxDealerships = fullHanchan ? 8 : 4;
-        int maxHands = fullHanchan ? 28 : 16;
 
         int dealer = 0;
         int dealerships = 1;
@@ -79,8 +89,11 @@ internal static class MatchSimulator
         int honba = 0;
         int hands = 0;
 
-        while (dealerships <= maxDealerships && hands < maxHands)
+        while (true)
         {
+            if (hands >= SafetyHandCap)
+                throw new InvalidOperationException($"Match reached the {SafetyHandCap}-hand safety cap.");
+
             int roundWind = dealerships <= 4 ? 0 : 1;
             int roundNumber = dealerships - 1;
             HandOutcome outcome = HandSimulator.Play(dealer, roundWind, roundNumber, !fullHanchan, honba, policies, rng, pot, scores);
@@ -96,15 +109,28 @@ internal static class MatchSimulator
                     stats.Calls[s]++;
             }
 
-            if (outcome.ExhaustiveDraw)
+            if (outcome.AbortiveDraw)
+            {
+                stats.Abortive++;
+            }
+            else if (outcome.ExhaustiveDraw)
             {
                 stats.Draws++;
             }
             else
             {
                 stats.Wins[outcome.Winner]++;
+                stats.WinCount++;
                 stats.WinPointsTotal += outcome.WinPoints;
                 stats.WinHanTotal += outcome.WinHan;
+                if (outcome.SecondWinner >= 0)
+                {
+                    stats.Wins[outcome.SecondWinner]++;
+                    stats.WinCount++;
+                    stats.WinPointsTotal += outcome.SecondWinPoints;
+                    stats.WinHanTotal += outcome.SecondWinHan;
+                }
+
                 if (outcome.DealIn >= 0)
                 {
                     stats.Rons++;
@@ -122,16 +148,31 @@ internal static class MatchSimulator
             if (scores.Any(static s => s < 0))
                 break;
 
-            if (outcome.DealerKeeps)
+            if (outcome.AbortiveDraw)
             {
                 honba++;
+            }
+            else if (outcome.DealerKeeps)
+            {
+                honba++;
+                if (dealerships == maxDealerships && EndsAfterAllLastRepeat(scores, dealer))
+                    break;
             }
             else
             {
                 honba = outcome.ExhaustiveDraw ? honba + 1 : 0;
                 dealer = (dealer + 1) % 4;
                 dealerships++;
+                if (dealerships > maxDealerships)
+                    break;
             }
+        }
+
+        // Leftover riichi sticks go to the 1st-place seat.
+        if (pot > 0)
+        {
+            scores[FirstPlaceSeat(scores)] += pot * 1000;
+            pot = 0;
         }
 
         int[] bySeat = [0, 1, 2, 3];
@@ -150,5 +191,21 @@ internal static class MatchSimulator
 
         stats.Matches++;
         return new MatchResult(scores, places);
+    }
+
+    /// <summary>
+    /// After an all-last hand the dealer keeps: the match ends if the dealer is now 1st
+    /// (highest score, ties going to the lower seat index).
+    /// </summary>
+    internal static bool EndsAfterAllLastRepeat(int[] scores, int dealer) => FirstPlaceSeat(scores) == dealer;
+
+    /// <summary>Seat with the highest score; ties go to the lower seat index.</summary>
+    private static int FirstPlaceSeat(int[] scores)
+    {
+        int first = 0;
+        for (int s = 1; s < 4; s++)
+            if (scores[s] > scores[first])
+                first = s;
+        return first;
     }
 }

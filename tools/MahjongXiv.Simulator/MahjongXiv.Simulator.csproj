@@ -10,6 +10,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="MahjongXiv.Simulator.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\MahjongXiv.Engine\MahjongXiv.Engine.csproj" />
   </ItemGroup>
 

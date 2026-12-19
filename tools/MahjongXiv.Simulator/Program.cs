@@ -45,9 +45,9 @@ static void RunSelfPlay(int matches, int seed, bool fullHanchan)
     string fmt = fullHanchan ? "hanchan" : "quick-east";
 
     Console.WriteLine($"self-play ({fmt}): {stats.Matches} matches, {stats.Hands} hands, seed {seed}, {sw.Elapsed.TotalSeconds:F1}s ({stats.Hands / Math.Max(sw.Elapsed.TotalSeconds, 0.001):F1} hands/s)");
-    Console.WriteLine($"  outcomes: {wins} wins ({stats.Tsumos} tsumo / {stats.Rons} ron), {stats.Draws} exhaustive draws ({100.0 * stats.Draws / Math.Max(stats.Hands, 1):F1}%)");
-    if (wins > 0)
-        Console.WriteLine($"  avg win: {stats.WinPointsTotal / wins} points, {(double)stats.WinHanTotal / wins:F2} han");
+    Console.WriteLine($"  outcomes: {wins} wins ({stats.Tsumos} tsumo / {stats.Rons} ron), {stats.Draws} exhaustive draws ({100.0 * stats.Draws / Math.Max(stats.Hands, 1):F1}%), {stats.Abortive} abortive draws ({100.0 * stats.Abortive / Math.Max(stats.Hands, 1):F1}%)");
+    if (stats.WinCount > 0)
+        Console.WriteLine($"  avg win: {stats.WinPointsTotal / stats.WinCount} points, {(double)stats.WinHanTotal / stats.WinCount:F2} han");
     Console.WriteLine();
     Console.WriteLine("  seat  win%   deal%  avgDI  riichi%  call%  1st%   4th%   avgPlace  avgScore");
     for (int seat = 0; seat < 4; seat++)

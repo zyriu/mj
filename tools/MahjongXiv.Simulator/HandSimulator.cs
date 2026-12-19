@@ -117,7 +117,17 @@ internal sealed record HandOutcome
     public required bool[] OpenedHand { get; init; }
     public int WinHan { get; init; }
     public int WinPoints { get; init; }
+
+    /// <summary>Second ron winner on a double ron, else -1.</summary>
+    public int SecondWinner { get; init; } = -1;
+    public int SecondWinHan { get; init; }
+    public int SecondWinPoints { get; init; }
+
+    /// <summary>Total the discarder paid (every winning hand plus honba).</summary>
     public int DealInLoss { get; init; }
+
+    /// <summary>Hand ended by an abortive draw: no payments, dealer keeps the seat, sticks stay on the table.</summary>
+    public bool AbortiveDraw { get; init; }
 }
 
 /// <summary>
@@ -150,6 +160,7 @@ internal static class HandSimulator
         int pot = stickPot;
         var declared = new bool[4];
         int turn = dealer;
+        bool anyCall = false;
 
         while (wall.HasDraws)
         {
@@ -172,6 +183,14 @@ internal static class HandSimulator
                         return ScoreTsumo(turn, dealer, honba, result, deltas, pot, declared, players);
                 }
 
+                // Nine terminals: first draw of this player's hand, no call yet in the hand.
+                if (!rinshan && !anyCall && p.River.Count == 0
+                    && DistinctTerminalHonorTypes(p.Counts) >= 9
+                    && CallPolicy.EvaluateNineTerminals(p.Counts).Redeal)
+                {
+                    return AbortiveOutcome(deltas, pot, declared, players);
+                }
+
                 // Self-kan opportunity (ankan / kakan).
                 if (wall.CanKan && wall.Remaining >= 1)
                 {
@@ -185,10 +204,13 @@ internal static class HandSimulator
                         if (kan.IsAnkan && p.Counts[kan.Tile] >= 4)
                         {
                             p.TakeAnkan(kan.Tile);
+                            anyCall = true;
                             foreach (SimPlayer pl in players)
                                 pl.Ippatsu = false;
                             drawId = wall.DrawReplacement();
                             p.Add(drawId);
+                            if (IsFourKanAbort(players, wall))
+                                return AbortiveOutcome(deltas, pot, declared, players);
                             rinshan = true;
                             continue;
                         }
@@ -203,10 +225,13 @@ internal static class HandSimulator
 
                             if (p.TakeKakan(kan.Tile))
                             {
+                                anyCall = true;
                                 foreach (SimPlayer pl in players)
                                     pl.Ippatsu = false;
                                 drawId = wall.DrawReplacement();
                                 p.Add(drawId);
+                                if (IsFourKanAbort(players, wall))
+                                    return AbortiveOutcome(deltas, pot, declared, players);
                                 rinshan = true;
                                 continue;
                             }
@@ -275,6 +300,7 @@ internal static class HandSimulator
                 {
                     p.River.RemoveAt(p.River.Count - 1);
                     players[ponSeat].TakePon(discardType, akaLeft);
+                    anyCall = true;
                     foreach (SimPlayer pl in players)
                         pl.Ippatsu = false;
 
@@ -311,6 +337,7 @@ internal static class HandSimulator
 
                         p.River.RemoveAt(p.River.Count - 1);
                         chiPlayer.TakeChi(discardType, akaLeft, chiSug.ConsumeA, chiSug.ConsumeB);
+                        anyCall = true;
                         foreach (SimPlayer pl in players)
                             pl.Ippatsu = false;
 
@@ -385,6 +412,8 @@ internal static class HandSimulator
         int pot,
         bool[] declared)
     {
+        // Collect every seat that can legally ron, in turn order from the seat after the discarder.
+        var winners = new List<(int Seat, WinResult Result)>(3);
         for (int k = 1; k < 4; k++)
         {
             int seat = (discarder + k) % 4;
@@ -400,16 +429,18 @@ internal static class HandSimulator
                     opp.Counts, opp.Melds,
                     WinCtx(opp, seat, dealer, roundWind, tile, tsumo: false, lastTile: isLastTile, rinshan: false, chankan: chankan, wall, extraAka: extraAka ? 1 : 0));
                 if (result is { HasYaku: true })
-                {
-                    opp.Counts[tile]--;
-                    return ScoreRon(seat, discarder, dealer, honba, result, deltas, pot, declared, players);
-                }
+                    winners.Add((seat, result));
             }
 
             opp.Counts[tile]--;
         }
 
-        return null;
+        return winners.Count switch
+        {
+            0 => null,
+            3 => AbortiveOutcome(deltas, pot, declared, players),
+            _ => ScoreRon(winners, discarder, dealer, honba, deltas, pot, declared, players),
+        };
     }
 
     private static (int Seat, PonSuggestion Suggestion) FindPonCaller(
@@ -673,18 +704,7 @@ internal static class HandSimulator
         int winner, int dealer, int honba, WinResult result, int[] deltas, int pot, bool[] declared, SimPlayer[] players)
     {
         TsumoSplit split = DomanScoring.TsumoPayments(result.TotalHan, result.Fu, winner == dealer, result.IsYakuman);
-        int honbaEach = honba * 100;
-
-        for (int s = 0; s < 4; s++)
-        {
-            if (s == winner)
-                continue;
-            int share = (winner == dealer ? split.NonDealerPay : s == dealer ? split.DealerPay : split.NonDealerPay) + honbaEach;
-            deltas[s] -= share;
-            deltas[winner] += share;
-        }
-
-        deltas[winner] += pot * 1000;
+        AddInto(deltas, Settlement.Tsumo(winner, dealer, honba, pot, split));
         return new HandOutcome
         {
             Winner = winner,
@@ -699,45 +719,41 @@ internal static class HandSimulator
     }
 
     private static HandOutcome ScoreRon(
-        int winner, int discarder, int dealer, int honba, WinResult result, int[] deltas, int pot, bool[] declared, SimPlayer[] players)
+        List<(int Seat, WinResult Result)> winners, int discarder, int dealer, int honba, int[] deltas, int pot, bool[] declared, SimPlayer[] players)
     {
-        int points = DomanScoring.Points(result, winner == dealer, tsumo: false) + honba * 300;
-        deltas[winner] += points + pot * 1000;
-        deltas[discarder] -= points;
+        var paid = new (int Seat, int Points)[winners.Count];
+        for (int i = 0; i < winners.Count; i++)
+            paid[i] = (winners[i].Seat, DomanScoring.Points(winners[i].Result, winners[i].Seat == dealer, tsumo: false));
+
+        int[] settlement = Settlement.Ron(paid, discarder, honba, pot);
+        AddInto(deltas, settlement);
+
+        bool two = winners.Count == 2;
         return new HandOutcome
         {
-            Winner = winner,
+            Winner = paid[0].Seat,
             DealIn = discarder,
             Deltas = deltas,
-            DealerKeeps = winner == dealer,
+            DealerKeeps = paid[0].Seat == dealer || (two && paid[1].Seat == dealer),
             SticksLeft = 0,
             RiichiDeclared = declared,
             OpenedHand = OpenedFlags(players),
-            WinHan = result.TotalHan,
-            WinPoints = points,
-            DealInLoss = points,
+            WinHan = winners[0].Result.TotalHan,
+            WinPoints = paid[0].Points + honba * 300,
+            SecondWinner = two ? paid[1].Seat : -1,
+            SecondWinHan = two ? winners[1].Result.TotalHan : 0,
+            SecondWinPoints = two ? paid[1].Points : 0,
+            DealInLoss = -settlement[discarder],
         };
     }
 
     private static HandOutcome ScoreExhaustiveDraw(int dealer, int[] deltas, int pot, bool[] declared, SimPlayer[] players)
     {
         var tenpai = new bool[4];
-        int tenpaiCount = 0;
         for (int s = 0; s < 4; s++)
-        {
             tenpai[s] = ShantenCalculator.Calculate(players[s].Counts, players[s].Melds.Count) <= 0;
-            if (tenpai[s])
-                tenpaiCount++;
-        }
 
-        if (tenpaiCount is > 0 and < 4)
-        {
-            int gain = 3000 / tenpaiCount;
-            int loss = 3000 / (4 - tenpaiCount);
-            for (int s = 0; s < 4; s++)
-                deltas[s] += tenpai[s] ? gain : -loss;
-        }
-
+        AddInto(deltas, Settlement.ExhaustiveDraw(tenpai));
         return new HandOutcome
         {
             Deltas = deltas,
@@ -747,5 +763,44 @@ internal static class HandSimulator
             RiichiDeclared = declared,
             OpenedHand = OpenedFlags(players),
         };
+    }
+
+    /// <summary>Abortive draw: no payments, dealer keeps the seat, riichi sticks stay on the table.</summary>
+    private static HandOutcome AbortiveOutcome(int[] deltas, int pot, bool[] declared, SimPlayer[] players)
+        => new()
+        {
+            Deltas = deltas,
+            AbortiveDraw = true,
+            ExhaustiveDraw = false,
+            DealerKeeps = true,
+            SticksLeft = pot,
+            RiichiDeclared = declared,
+            OpenedHand = OpenedFlags(players),
+        };
+
+    /// <summary>Four kans declared in the hand, not all by the same player.</summary>
+    private static bool IsFourKanAbort(SimPlayer[] players, Wall wall)
+    {
+        if (wall.KanCount != 4)
+            return false;
+        foreach (SimPlayer pl in players)
+            if (pl.Melds.Count(static m => m.Kind == MeldKind.Kan) == 4)
+                return false;
+        return true;
+    }
+
+    private static int DistinctTerminalHonorTypes(int[] counts)
+    {
+        int n = 0;
+        foreach (int t in Tiles.TerminalsAndHonors)
+            if (counts[t] > 0)
+                n++;
+        return n;
+    }
+
+    private static void AddInto(int[] deltas, int[] change)
+    {
+        for (int s = 0; s < 4; s++)
+            deltas[s] += change[s];
     }
 }

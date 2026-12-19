@@ -140,6 +140,7 @@ public sealed record EvalOptions
         ShantenBack = false,
         Sakigiri = false,
         ScoreAwareness = false,
+        PlacementEv = false,
     };
 
     /// <summary>
@@ -174,6 +175,9 @@ public sealed record EvalOptions
 
     /// <summary>Adjust push/fold, riichi/dama, and calling based on match score, placement, and All-Last state.</summary>
     public bool ScoreAwareness { get; init; } = true;
+
+    /// <summary>Evaluate tenpai push/fold and riichi/dama by expected placement utility instead of raw points.</summary>
+    public bool PlacementEv { get; init; }
 }
 
 /// <summary>

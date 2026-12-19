@@ -142,7 +142,8 @@ public static class TurnPolicy
             return Finish(offensive, input, baseReason, isFold: false, evaluated);
         }
 
-        double riskAversion = ComputeRiskAversion(input.Context, input.Options);
+        bool useU = input.Options.PlacementEv;
+        double riskAversion = useU ? 1.0 : ComputeRiskAversion(input.Context, input.Options);
 
         // Soft open-hand threats only (e.g., an early 1-meld opponent with no flush/dora signal):
         // weave around dangerous cuts (mawashidachi) without prematurely bailing out of playable hands.
@@ -218,6 +219,9 @@ public static class TurnPolicy
 
             return Fold(safest, evaluated, anyRiichi ? "fold yakuless tenpai vs riichi" : "fold yakuless tenpai");
         }
+
+        if (useU)
+            return DecideTenpaiByUtility(evaluated, offensiveIdx, safest, anyRiichi, threats, input);
 
         // Evaluate EVERY live tenpai cut under BOTH dama and chasing-riichi (when legal) so we never
         // auto-lock into a suicidal chasing riichi on a safe cut when staying dama is higher EV.
@@ -515,6 +519,13 @@ public static class TurnPolicy
             }
         }
 
+        if (input.Options.PlacementEv)
+        {
+            PlacementEval pe = PlacementEval.Create(input.Context);
+            if (pe.IsStateKnown && input.Context.IsLateMatch)
+                return DecideRiichiByUtility(choice, input, tenpai, pe, out isDama);
+        }
+
         // No yaku without riichi: stay dama rather than burning 1,000 pts on a dead 1-tile wait or late 2-tile cheap wait.
         if (tenpai.DamaLiveWinTiles == 0)
         {
@@ -595,16 +606,11 @@ public static class TurnPolicy
     }
 
     /// <summary>
-    /// Calibrated expected value of pushing a tenpai cut (either dama/open or chasing riichi) against
-    /// active threats. Incorporates realistic win rate (bounded by opponent completion window and dead wall),
-    /// riichi stick cost, ongoing hand-lock deal-in risk under chasing riichi, and placement risk aversion.
+    /// Win probability and average win value of pushing a tenpai cut against threats (first half of
+    /// <see cref="EstimateTenpaiPushEv"/>), plus the threat summary the ongoing-risk terms need.
     /// </summary>
-    private static double EstimateTenpaiPushEv(
-        in EvaluatedOption cand,
-        IReadOnlyList<ThreatInfo> threats,
-        EvalContext ctx,
-        bool willRiichi,
-        double riskAversion)
+    private static (double WinProb, int AvgPoints, bool TsumoOnly, int RiichiThreats, double AvgThreatLoss)
+        TenpaiWinEstimate(in EvaluatedOption cand, IReadOnlyList<ThreatInfo> threats, EvalContext ctx, bool willRiichi)
     {
         int live = Math.Max(1, cand.Scored.LiveWinTiles);
         bool tsumoOnly = cand.IsFuriten
@@ -650,8 +656,7 @@ public static class TurnPolicy
 
         // Staying yakuless dama against an active riichi means folding as soon as a dangerous draw arrives,
         // severely cutting conversion rate vs declaring chasing riichi on a real wait.
-        bool yakulessDamaVsThreat = !willRiichi && ctx.Closed && cand.Scored.Tenpai is { DamaLiveWinTiles: 0 };
-        if (yakulessDamaVsThreat && riichiThreats > 0)
+        if (IsYakulessDama(cand, ctx, willRiichi) && riichiThreats > 0)
             winProb *= 0.55;
 
         int avgPoints;
@@ -667,6 +672,30 @@ public static class TurnPolicy
         {
             avgPoints = cand.Scored.AvgWinPoints;
         }
+
+        return (winProb, avgPoints, tsumoOnly, riichiThreats, avgThreatLoss);
+    }
+
+    /// <summary>Closed yakuless tenpai kept dama: it can only win by self-draw.</summary>
+    private static bool IsYakulessDama(in EvaluatedOption cand, EvalContext ctx, bool willRiichi)
+        => !willRiichi && ctx.Closed && cand.Scored.Tenpai is { DamaLiveWinTiles: 0 };
+
+    /// <summary>
+    /// Calibrated expected value of pushing a tenpai cut (either dama/open or chasing riichi) against
+    /// active threats. Incorporates realistic win rate (bounded by opponent completion window and dead wall),
+    /// riichi stick cost, ongoing hand-lock deal-in risk under chasing riichi, and placement risk aversion.
+    /// </summary>
+    private static double EstimateTenpaiPushEv(
+        in EvaluatedOption cand,
+        IReadOnlyList<ThreatInfo> threats,
+        EvalContext ctx,
+        bool willRiichi,
+        double riskAversion)
+    {
+        (double winProb, int avgPoints, _, int riichiThreats, double avgThreatLoss) =
+            TenpaiWinEstimate(cand, threats, ctx, willRiichi);
+        int remainingDraws = Math.Max(1, ctx.RemainingDraws);
+        bool yakulessDamaVsThreat = IsYakulessDama(cand, ctx, willRiichi);
 
         int tableBonus = ctx.Honba * 300 + ctx.RiichiSticks * 1000;
         double pushGain = winProb * (avgPoints + tableBonus);
@@ -694,6 +723,225 @@ public static class TurnPolicy
         }
 
         return pushGain - immediateCost - ongoingRisk;
+    }
+
+    /// <summary>
+    /// Tenpai push/fold (and dama vs chasing riichi) against a hard threat, priced in rating utility
+    /// with <see cref="PlacementEval"/> instead of raw points. Mirrors the points path of
+    /// <see cref="DecideUnderThreat"/>; used when <see cref="EvalOptions.PlacementEv"/> is on.
+    /// </summary>
+    private static TurnDecision DecideTenpaiByUtility(
+        EvaluatedOption[] evaluated,
+        int offensiveIdx,
+        in EvaluatedOption safest,
+        bool anyRiichi,
+        IReadOnlyList<ThreatInfo> threats,
+        TurnInput input)
+    {
+        EvalContext ctx = input.Context;
+        PlacementEval pe = PlacementEval.Create(ctx);
+        int[] seen = input.Seen ?? input.Counts14;
+
+        int primaryWind = -1;
+        int primaryLoss = int.MinValue;
+        for (int i = 0; i < threats.Count; i++)
+        {
+            if (threats[i].EstimatedLoss > primaryLoss)
+            {
+                primaryLoss = threats[i].EstimatedLoss;
+                primaryWind = threats[i].SeatWind is >= 0 and < 4 ? threats[i].SeatWind : -1;
+            }
+        }
+
+        int bestIdx = offensiveIdx;
+        bool bestWillRiichi = false;
+        double bestPushU = double.NegativeInfinity;
+
+        bool legalRiichi = input.RiichiAvailable && ctx.Closed && ctx.RemainingDraws >= 4;
+
+        for (int i = 0; i < evaluated.Length; i++)
+        {
+            EvaluatedOption cand = evaluated[i];
+            if (cand.Scored.Option.Shanten != 0 || cand.Scored.Value <= 0)
+                continue;
+
+            double immediateU = ThreatCostU(cand.Scored.Option.Tile, threats, input, seen, pe);
+
+            double damaU = TenpaiPushU(cand, threats, ctx, willRiichi: false, pe, immediateU, primaryWind);
+            if (damaU > bestPushU)
+            {
+                bestPushU = damaU;
+                bestIdx = i;
+                bestWillRiichi = false;
+            }
+
+            if (legalRiichi && cand.Scored.Tenpai is { AnyDamaYakuman: false } tp && tp.LiveWinTiles > 0)
+            {
+                int haneman = ctx.Dealer ? 18000 : 12000;
+                bool keepBigDama = tp.DamaLiveWinTiles == tp.LiveWinTiles && tp.DamaAvgPoints >= haneman;
+                bool viableRiichi = !keepBigDama && tp.LiveWinTiles >= 2 && (!cand.IsFuriten || tp.LiveWinTiles >= 5);
+                if (viableRiichi)
+                {
+                    double riichiU = TenpaiPushU(cand, threats, ctx, willRiichi: true, pe, immediateU, primaryWind);
+                    if (riichiU > bestPushU)
+                    {
+                        bestPushU = riichiU;
+                        bestIdx = i;
+                        bestWillRiichi = true;
+                    }
+                }
+            }
+        }
+
+        EvaluatedOption chosen = evaluated[bestIdx];
+
+        double foldU = -ThreatCostU(safest.Scored.Option.Tile, threats, input, seen, pe)
+            - pe.PointLoss((int)EstimateFoldDrain(threats, ctx.RemainingDraws, riskAversion: 1.0));
+
+        if (chosen.Danger.Score <= 12)
+        {
+            return MarkUtility(Finish(
+                chosen,
+                input,
+                $"push tenpai ({chosen.Danger.Tag})",
+                isFold: false,
+                evaluated,
+                forceRiichi: bestWillRiichi));
+        }
+
+        if (bestPushU >= foldU)
+        {
+            string vsLabel = anyRiichi ? "riichi" : "open threat";
+            return MarkUtility(Finish(
+                chosen,
+                input,
+                $"push tenpai vs {vsLabel} ({chosen.Danger.Tag}, danger {chosen.Danger.Score})",
+                isFold: false,
+                evaluated,
+                forceRiichi: bestWillRiichi));
+        }
+
+        return MarkUtility(Fold(safest, evaluated, anyRiichi ? "fold weak tenpai vs riichi" : "fold weak tenpai vs open threat"));
+    }
+
+    /// <summary>Marks a decision made by the placement-utility path so logs can tell the paths apart.</summary>
+    private static TurnDecision MarkUtility(TurnDecision decision)
+        => decision with { Reason = decision.Reason + " [U]" };
+
+    /// <summary>Utility of pushing one tenpai cut (dama or chasing riichi), net of immediate and ongoing deal-in cost.</summary>
+    private static double TenpaiPushU(
+        in EvaluatedOption cand,
+        IReadOnlyList<ThreatInfo> threats,
+        EvalContext ctx,
+        bool willRiichi,
+        PlacementEval pe,
+        double immediateU,
+        int primaryWind)
+    {
+        (double winProb, int avgPoints, bool tsumoOnly, int riichiThreats, double avgThreatLoss) =
+            TenpaiWinEstimate(cand, threats, ctx, willRiichi);
+
+        int tableBonus = ctx.Honba * 300 + ctx.RiichiSticks * 1000;
+        double gainU = winProb * WinU(pe, avgPoints + tableBonus, tsumoOnly);
+
+        int remainingDraws = Math.Max(1, ctx.RemainingDraws);
+        double expectedFutureDraws = Math.Min(remainingDraws / 4.0, riichiThreats > 0 ? 4.2 : 5.0) * 0.75;
+        double ongoingU;
+        if (willRiichi)
+        {
+            double perDrawDealIn = riichiThreats > 0 ? 0.056 * Math.Min(2, threats.Count) : 0.038;
+            double cumFutureDealIn = (1.0 - winProb * 0.60) * (1.0 - Math.Pow(1.0 - perDrawDealIn, expectedFutureDraws));
+            ongoingU = cumFutureDealIn * pe.DealInLoss((int)avgThreatLoss, primaryWind)
+                + (1.0 - winProb) * pe.PointLoss(1000);
+        }
+        else
+        {
+            double basePoints = IsYakulessDama(cand, ctx, willRiichi) && riichiThreats > 0
+                ? 520.0
+                : (riichiThreats > 0 ? 220.0 : 120.0);
+            ongoingU = pe.PointLoss((int)(basePoints * threats.Count));
+        }
+
+        return gainU - immediateU - ongoingU;
+    }
+
+    [ThreadStatic]
+    private static ThreatInfo[]? singleThreat;
+
+    /// <summary>Expected rating loss of discarding <paramref name="tile"/>: sum over threats of P(deal-in) × utility lost to that threat.</summary>
+    private static double ThreatCostU(int tile, IReadOnlyList<ThreatInfo> threats, TurnInput input, int[] seen, PlacementEval pe)
+    {
+        ThreatInfo[] one = singleThreat ??= new ThreatInfo[1];
+        double sum = 0.0;
+        for (int i = 0; i < threats.Count; i++)
+        {
+            ThreatInfo t = threats[i];
+            one[0] = t;
+            DangerAssessment a = DangerCalculator.Assess(
+                tile,
+                one,
+                seen,
+                input.Context.RoundWind,
+                input.Context.DoraIndicators,
+                input.Context.RemainingDraws);
+            if (a.DealInProbability <= 0)
+                continue;
+
+            double loss = a.ExpectedLoss / a.DealInProbability;
+            int wind = t.SeatWind is >= 0 and < 4 ? t.SeatWind : -1;
+            sum += a.DealInProbability * pe.DealInLoss((int)loss, wind);
+        }
+
+        one[0] = null!;
+        return sum;
+    }
+
+    /// <summary>Utility of a win: tsumo only, or a 60/40 ron/tsumo mix.</summary>
+    private static double WinU(PlacementEval pe, int points, bool tsumoOnly)
+        => tsumoOnly
+            ? pe.WinGain(points, tsumo: true)
+            : 0.6 * pe.WinGain(points, tsumo: false) + 0.4 * pe.WinGain(points, tsumo: true);
+
+    /// <summary>
+    /// Uncontested riichi vs dama in the late match, by expected rating utility (<see cref="EvalOptions.PlacementEv"/>).
+    /// </summary>
+    private static bool DecideRiichiByUtility(
+        in EvaluatedOption choice,
+        TurnInput input,
+        TenpaiSummary tenpai,
+        PlacementEval pe,
+        out bool isDama)
+    {
+        EvalContext ctx = input.Context;
+        int bonus = ctx.Honba * 300 + ctx.RiichiSticks * 1000;
+        int rem = ctx.RemainingDraws;
+
+        double pR = tenpai.AvgPoints > 0
+            ? Math.Clamp(tenpai.RiichiValue / (100.0 * tenpai.AvgPoints), 0.0, 0.90)
+            : 0.0;
+        // Extra deal-in exposure from being locked into tsumogiri.
+        double lockRisk = 0.07 * Math.Min(1.0, rem / 40.0) * pe.DealInLoss(5600, -1);
+        double riichiU = pR * WinU(pe, tenpai.AvgPoints + bonus, tsumoOnly: choice.IsFuriten)
+            - (1.0 - pR) * pe.PointLoss(1000)
+            - lockRisk;
+
+        double damaU;
+        if (tenpai.DamaLiveWinTiles > 0)
+        {
+            double pD = tenpai.DamaAvgPoints > 0
+                ? Math.Clamp(tenpai.DamaValue / (100.0 * tenpai.DamaAvgPoints), 0.0, 0.90)
+                : 0.0;
+            damaU = pD * WinU(pe, tenpai.DamaAvgPoints + bonus, tsumoOnly: choice.IsFuriten);
+        }
+        else
+        {
+            // No yaku without riichi: dama can only win by self-draw.
+            damaU = pR * 0.35 * pe.WinGain(tenpai.DamaTsumoAvgPoints + bonus, tsumo: true);
+        }
+
+        bool riichi = riichiU > damaU;
+        isDama = !riichi;
+        return riichi;
     }
 
     private static double EstimateFoldDrain(IReadOnlyList<ThreatInfo> threats, int remainingDraws, double riskAversion)

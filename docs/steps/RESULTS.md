@@ -255,3 +255,107 @@ Engine tests: 115 passed, 0 failed. Simulator tests: 48 passed, 0 failed. Simula
 - `legacy=on` replaces all options seen before it on the command line; keys after it apply on top of Legacy.
 - The `vsbase 2000 42` timing (547.7s) is inflated: test builds and test runs shared the CPU during part of it.
 - Unknown arguments in any mode (not a mode word, `full`, `prior`, `key=value` or an integer) exit with code 2. `full` and the n/seed numbers are ignored by `gate`, which uses its fixed runs.
+
+## Step 03 — Live reader: hand number, honba, sticks, red-five discards   (commits 6794d7c..the commit adding this section, 2026-12-19)
+
+**Plugin changes are compiled but not verified against the live game.**
+
+### What changed
+- MahjongXiv.Engine/MatchProgressTracker.cs: new pure tracker for dealership index, honba, carried riichi sticks (seat-wind rotation, fresh-match detection, label override, quick/full clamp, idempotent start/end guards).
+- MahjongXiv.Engine/RoundLabel.cs: new round-label parser returning round wind and hand number (1-4).
+- tests/MahjongXiv.Engine.Tests/MatchProgressTrackerTests.cs: 12 tests (the 11 listed bullets plus Reset).
+- tests/MahjongXiv.Engine.Tests/RoundLabelTests.cs: 18 test cases (formats, lowercase, "East 7", "South 12", bare winds, "Eastern", null/empty).
+- MahjongXiv/Core/Game/EmjStrings.cs: `TryParseRoundWind` is now a thin wrapper over `RoundLabel.TryParse`.
+- MahjongXiv/Core/Game/EmjBoardReader.cs: `TryReadRoundInfo(out wind, out kyoku)`; round-wind tree walk now shared through `FindRoundInfoNode`; `ReadRiver` records a red-five flag per slot (first image); `BoardSnapshot.RiverAka`; `CollectTilesWithAka` takes an optional per-tile aka list.
+- MahjongXiv/Windows/LiveBoard.cs: progress tracker fields and `TrackHandProgress` (per-hand evidence, `OnHandStart` on the first readable non-between-hands tick, label read for all table types); `OnHandEnd` on hand reset; reset in `ResetTableState`; `LastDiscardIsAka`; `RoundNumber`/`Honba`/`RiichiSticks` (+carried) and round wind from the dealership index in `BuildEvalContext`; RoundNumber and Honba in the signature; once-per-hand tile-count mismatch log; `DescribeProgress()` and `HandLabel()`.
+- MahjongXiv/Plugin.cs: `/mj round` debug command, added to the help text.
+- MahjongXiv/Windows/MainWindow.cs: board summary shows `East 3` / `hand ?`, ` · all-last`, ` · honba N`.
+- docs/LIVE-VERIFICATION.md: sections 5–8.
+
+### Flags
+| Flag | zq | zf | zc | Verdict | Default now |
+|---|---|---|---|---|---|
+| (none, no decision logic changed) | | | | | |
+
+### Fidelity check
+```
+### vsbase 200 42
+Candidate vs 3x V4Baseline (quick-east): 200 matches x 4 seats, seed 42, 4424 hands, 40.3s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 16.8%  deal-in 8.4% (avg 4857)  riichi 20.5%  call 18.6%  draws 31.5%
+```
+
+### Cumulative (paste the simulator output lines)
+```
+### vsbase 2000 42
+Candidate vs 3x V4Baseline (quick-east): 2000 matches x 4 seats, seed 42, 44176 hands, 397.4s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 17.0%  deal-in 8.6% (avg 5049)  riichi 20.5%  call 19.1%  draws 30.8%
+### vsbase full 1000 42
+Candidate vs 3x V4Baseline (hanchan): 1000 matches x 4 seats, seed 42, 43444 hands, 383.2s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 17.2%  deal-in 8.6% (avg 5069)  riichi 20.7%  call 19.1%  draws 30.1%
+### lobby 1000 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 143.8s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 156.0s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+  paired (Candidate - V4Baseline): avg place +0.0000 ± 0.0000   z = +0.00
+### lobby full 500 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 152.9s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 146.5s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+  paired (Candidate - V4Baseline): avg place +0.0000 ± 0.0000   z = +0.00
+```
+
+self 300 42 speed: 98.1 hands/s (Step 2: 109.3)
+```
+### self 300 42
+self-play (quick-east): 300 matches, 1690 hands, seed 42, 17.2s (98.1 hands/s)
+  outcomes: 1121 wins (545 tsumo / 576 ron), 542 exhaustive draws (32.1%), 27 abortive draws (1.6%)
+  avg win: 6053 points, 3.23 han
+
+  seat  win%   deal%  avgDI  riichi%  call%  1st%   4th%   avgPlace  avgScore
+     0  16.4%   8.8%   5067    21.1%  18.1%  23.3%  26.0%      2.50     24977
+     1  16.6%   8.6%   4460    20.7%  18.8%  24.7%  22.0%      2.47     25710
+     2  16.3%   7.5%   4879    21.6%  17.9%  24.0%  24.7%      2.54     25043
+     3  17.2%   9.2%   5819    20.8%  19.2%  28.0%  27.3%      2.50     24269
+```
+
+### Tests
+Engine tests: 145 passed, 0 failed (was 115). Simulator tests: 48 passed, 0 failed. Simulator and plugin build: 0 warnings, 0 errors.
+
+### Deviations and open questions
+- `OnHandStart` also clears the "last hand was a draw" memory (the "per-hand memory" of rule 6), and an `OnHandStart` call with an invalid seat wind does not use up the hand transition.
+- A duplicate `OnHandStart` (no `OnHandEnd` in between) still applies the label override and clamp, but keeps the stored previous seat wind from the first call.
+- If a hand ends before anyone discards (e.g. an abortive nine-terminals redeal on the first draw), `handHadDiscards` is false, so no `OnHandEnd` is sent and the next `OnHandStart` is treated as a duplicate: that hand's honba/dealership change is missed. This follows the step text.
+- A spurious mid-hand `handReset` in `TrackBoardDeltas` (existing heuristics) would now also count as a hand end and add a honba. Only live testing can show whether that happens.
+- `RoundLabel.TryParse` only sets `kyoku` when the number is a single digit 1-4 ("South 12" → wind parsed, kyoku −1).
+- Added one field the step did not list, `tileCountMismatchLogged`, to log the tile-count diagnostic once per hand.
+- The board summary keeps the existing round-wind text and adds the hand label next to it (e.g. `East · East 3 · honba 1`).

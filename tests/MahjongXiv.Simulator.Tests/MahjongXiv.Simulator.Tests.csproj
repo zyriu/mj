@@ -17,6 +17,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\tools\MahjongXiv.Simulator\MahjongXiv.Simulator.csproj" />
+    <!-- Comes in transitively through the simulator; aliased so its types do not collide with the live engine's. -->
+    <ProjectReference Include="..\..\tools\MahjongXiv.Engine.Baseline\MahjongXiv.Engine.Baseline.csproj" Aliases="Baseline" />
   </ItemGroup>
 
 </Project>

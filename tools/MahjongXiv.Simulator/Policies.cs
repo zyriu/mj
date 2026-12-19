@@ -1,195 +1,115 @@
+using System.Reflection;
 using MahjongXiv.Engine;
 
 namespace MahjongXiv.Simulator;
 
+/// <summary>A policy's discard decision for one turn.</summary>
+/// <param name="Discard">Tile type to discard.</param>
+/// <param name="DeclareRiichi">Whether to declare riichi with this discard.</param>
+/// <param name="Fallbacks">Remaining discards in preference order, used when the first choice is illegal.</param>
+internal readonly record struct SimTurn(int Discard, bool DeclareRiichi, IReadOnlyList<int> Fallbacks);
+
+/// <summary>A policy's answer to a pon or chi opportunity. For pon, <see cref="ConsumeA"/> and <see cref="ConsumeB"/> are -1.</summary>
+internal readonly record struct SimCall(bool Take, int ConsumeA, int ConsumeB, int BestDiscard);
+
+/// <summary>A policy's answer to a self-kan opportunity.</summary>
+internal readonly record struct SimKan(bool Take, int Tile, bool IsAnkan);
+
+/// <summary>Everything a policy may use to decide a pon or chi on another player's discard.</summary>
+internal sealed record CallQuery
+{
+    public required int[] Counts13 { get; init; }
+    public required IReadOnlyList<Meld> Melds { get; init; }
+    public required int Tile { get; init; }
+
+    /// <summary>The discarded tile is a red five.</summary>
+    public required bool TileIsAka { get; init; }
+    public required EvalContext Context { get; init; }
+    public required bool OpponentRiichi { get; init; }
+    public required int[] Seen { get; init; }
+
+    /// <summary>The same threat list the turn input would carry for this seat.</summary>
+    public required IReadOnlyList<ThreatInfo> Threats { get; init; }
+    public required IReadOnlyList<int> OwnRiver { get; init; }
+}
+
+/// <summary>Everything a policy may use to decide an ankan or kakan on its own turn.</summary>
+internal sealed record KanQuery
+{
+    public required int[] Counts14 { get; init; }
+    public required IReadOnlyList<Meld> Melds { get; init; }
+    public required EvalContext Context { get; init; }
+    public required bool OpponentRiichi { get; init; }
+    public required bool OwnRiichi { get; init; }
+    public required int[] Seen { get; init; }
+    public required int DrawnTile { get; init; }
+    public required bool AnyHardOpenThreat { get; init; }
+}
+
+/// <summary>Engine-neutral policy: the simulator only sees simulator-owned result types.</summary>
 internal sealed record SimPolicy(
     string Name,
-    Func<TurnInput, TurnDecision> Turn,
-    Func<int[], IReadOnlyList<Meld>, int, EvalContext, bool, int[], PonSuggestion> Pon,
-    Func<int[], IReadOnlyList<Meld>, int, EvalContext, bool, int[], ChiSuggestion> Chi,
-    Func<int[], IReadOnlyList<Meld>, EvalContext, bool, bool, int[], int, bool, KanSuggestion> SelfKan);
+    Func<TurnInput, SimTurn> Turn,
+    Func<CallQuery, SimCall> Pon,
+    Func<CallQuery, SimCall> Chi,
+    Func<KanQuery, SimKan> SelfKan);
 
-/// <summary>
-/// Policies and opponent archetypes for simulation:
-/// - Shipped: the current MahjongXiv.Engine TurnPolicy + CallPolicy.
-/// - Legacy: EvalOptions.Legacy (no lookahead, naive push/fold, always riichi).
-/// - FastCaller: realistic FFXIV open-hand opponent that aggressively calls yakuhai/kuitan/flush
-///   for speed (~40%+ call rate) and pushes tenpai, exposing open-hand defense weaknesses.
-/// </summary>
+/// <summary>The candidate policy and its command-line option parser.</summary>
 internal static class Policies
 {
-    public static readonly SimPolicy Shipped = new(
-        "Shipped",
-        TurnPolicy.Decide,
-        (c, m, t, ctx, oppR, seen) => CallPolicy.EvaluatePon(c, m, t, ctx, oppR, seen),
-        (c, m, t, ctx, oppR, seen) => CallPolicy.EvaluateChi(c, m, t, ctx, oppR, seen),
-        (c, m, ctx, oppR, ownR, seen, drawn, hardOpen) => CallPolicy.EvaluateSelfKan(c, m, ctx, oppR, ownR, seen, drawn, hardOpen));
+    /// <summary>Build the candidate: the live engine with <paramref name="options"/>.</summary>
+    public static SimPolicy Candidate(EvalOptions options) => LivePolicies.Create("Candidate", options);
 
-    public static readonly SimPolicy Legacy = new(
-        "Legacy",
-        input => TurnPolicy.Decide(input with { Options = EvalOptions.Legacy }),
-        (c, m, t, ctx, oppR, seen) => CallPolicy.EvaluatePon(c, m, t, ctx, oppR, seen),
-        (c, m, t, ctx, oppR, seen) => CallPolicy.EvaluateChi(c, m, t, ctx, oppR, seen),
-        (c, m, ctx, oppR, ownR, seen, drawn, _) => CallPolicy.EvaluateSelfKan(c, m, ctx, oppR, ownR, seen, drawn));
+    /// <summary>Public settable bool/int properties of <see cref="EvalOptions"/>, keyed case-insensitively.</summary>
+    public static IReadOnlyDictionary<string, PropertyInfo> OptionProperties { get; } =
+        typeof(EvalOptions)
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(static p => p.CanWrite && (p.PropertyType == typeof(bool) || p.PropertyType == typeof(int)))
+            .ToDictionary(static p => p.Name, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Fast open-hand opponent mimicking typical live FFXIV players: calls yakuhai, 0-dora kuitan
-    /// (<= 2 shanten), and flushes aggressively, rarely folds tenpai, and stays closed only when
-    /// no open path exists.
+    /// Apply <c>key=value</c> tokens to <see cref="EvalOptions.Default"/>. Keys match <see cref="EvalOptions"/>
+    /// properties case-insensitively; <c>legacy=on</c> switches to <see cref="EvalOptions.Legacy"/>.
+    /// Throws <see cref="ArgumentException"/> on an unknown key or a bad value.
     /// </summary>
-    public static readonly SimPolicy FastCaller = new(
-        "FastCaller",
-        input => TurnPolicy.Decide(input with
-        {
-            Options = EvalOptions.Default with
-            {
-                SmartPushFold = false,
-                SmartDama = false,
-                OpenHandDefense = false,
-                Sakigiri = false,
-                ScoreAwareness = false,
-            },
-        }),
-        FastCallerPon,
-        FastCallerChi,
-        (_, _, _, _, _, _, _, _) => new KanSuggestion(false, -1, false, "fast-caller skips kan"));
-
-    public static SimPolicy Candidate { get; set; } = Shipped;
-
-    public static void Configure(IEnumerable<string> overrides)
+    public static EvalOptions ParseOptions(IEnumerable<string> pairs)
     {
         EvalOptions opts = EvalOptions.Default;
-        bool any = false;
-        foreach (string pair in overrides)
+        foreach (string pair in pairs)
         {
             string[] kv = pair.Split('=', 2);
             if (kv.Length != 2)
-                continue;
-            any = true;
-            opts = kv[0].ToLowerInvariant() switch
+                throw new ArgumentException($"option '{pair}' is not key=value");
+            string key = kv[0];
+            string value = kv[1];
+
+            if (key.Equals("legacy", StringComparison.OrdinalIgnoreCase))
             {
-                "legacy" => kv[1] is "1" or "true" or "on" ? EvalOptions.Legacy : opts,
-                "shape" => opts with { ShapeLookahead = kv[1] is "1" or "true" or "on" },
-                "shaperef" => opts with { ShapeReference = int.Parse(kv[1]) },
-                "tenpai" => opts with { TenpaiLookahead = kv[1] is "1" or "true" or "on" },
-                "pushfold" => opts with { SmartPushFold = kv[1] is "1" or "true" or "on" },
-                "dama" => opts with { SmartDama = kv[1] is "1" or "true" or "on" },
-                "open" => opts with { OpenHandDefense = kv[1] is "1" or "true" or "on" },
-                "shantenback" => opts with { ShantenBack = kv[1] is "1" or "true" or "on" },
-                "sakigiri" => opts with { Sakigiri = kv[1] is "1" or "true" or "on" },
-                "score" => opts with { ScoreAwareness = kv[1] is "1" or "true" or "on" },
-                _ => throw new ArgumentException($"unknown candidate option '{kv[0]}'"),
-            };
-        }
-
-        if (any)
-        {
-            EvalOptions chosen = opts;
-            Candidate = Shipped with
-            {
-                Name = "Candidate",
-                Turn = input => TurnPolicy.Decide(input with { Options = chosen }),
-            };
-            Console.WriteLine($"candidate: {chosen}");
-        }
-    }
-
-    private static PonSuggestion FastCallerPon(
-        int[] counts13, IReadOnlyList<Meld> melds, int tile, EvalContext ctx, bool oppRiichi, int[] seen)
-    {
-        PonSuggestion normal = CallPolicy.EvaluatePon(counts13, melds, tile, ctx, oppRiichi, seen);
-        if (normal.Take)
-            return normal;
-        if (oppRiichi || counts13[tile] < 2 || !ctx.Kuitan || !Tiles.IsNumber(tile) || Tiles.IsTerminal(tile))
-            return normal;
-
-        // Aggressive 0-dora kuitan pon at <= 2 shanten.
-        foreach (Meld m in melds)
-            foreach (int mt in m.Tiles)
-                if (Tiles.IsTerminalOrHonor(mt))
-                    return normal;
-
-        int current = ShantenCalculator.Calculate(counts13, melds.Count);
-        if (current > 2)
-            return normal;
-
-        var after = (int[])counts13.Clone();
-        after[tile] -= 2;
-        var newMelds = new List<Meld>(melds) { new(MeldKind.Pon, [tile, tile, tile]) };
-        List<ScoredDiscard> ranked = DiscardEvaluator.Rank(after, newMelds, seen, ctx with { Closed = false });
-        foreach (ScoredDiscard sd in ranked)
-        {
-            if (sd.Option.Shanten >= current || sd.Option.Tile == tile)
+                if (ParseBool(key, value))
+                    opts = EvalOptions.Legacy;
                 continue;
-            if (sd.Option.Shanten == 0 && sd.Value <= 0)
-                continue;
-            after[sd.Option.Tile]--;
-            int offPlan = 0;
-            for (int t = 0; t < Tiles.TypeCount; t++)
-                if (Tiles.IsTerminalOrHonor(t))
-                    offPlan += after[t];
-            after[sd.Option.Tile]++;
-            if (offPlan <= sd.Option.Shanten)
-                return new PonSuggestion(true, sd.Option.Tile, sd.Option.Shanten, "fast kuitan pon", sd.Value);
-        }
-
-        return normal;
-    }
-
-    private static ChiSuggestion FastCallerChi(
-        int[] counts13, IReadOnlyList<Meld> melds, int tile, EvalContext ctx, bool oppRiichi, int[] seen)
-    {
-        ChiSuggestion normal = CallPolicy.EvaluateChi(counts13, melds, tile, ctx, oppRiichi, seen);
-        if (normal.Take)
-            return normal;
-        if (oppRiichi || !ctx.Kuitan || !Tiles.IsNumber(tile) || Tiles.IsTerminal(tile))
-            return normal;
-
-        foreach (Meld m in melds)
-            foreach (int mt in m.Tiles)
-                if (Tiles.IsTerminalOrHonor(mt))
-                    return normal;
-
-        int current = ShantenCalculator.Calculate(counts13, melds.Count);
-        if (current > 2)
-            return normal;
-
-        int rank = Tiles.Rank(tile);
-        var combos = new List<(int A, int B)>(3);
-        if (rank >= 4 && counts13[tile - 2] > 0 && counts13[tile - 1] > 0)
-            combos.Add((tile - 2, tile - 1));
-        if (rank is >= 3 and <= 7 && counts13[tile - 1] > 0 && counts13[tile + 1] > 0)
-            combos.Add((tile - 1, tile + 1));
-        if (rank <= 6 && counts13[tile + 1] > 0 && counts13[tile + 2] > 0)
-            combos.Add((tile + 1, tile + 2));
-
-        foreach ((int a, int b) in combos)
-        {
-            var after = (int[])counts13.Clone();
-            after[a]--;
-            after[b]--;
-            int[] meldTiles = [tile, a, b];
-            Array.Sort(meldTiles);
-            var newMelds = new List<Meld>(melds) { new(MeldKind.Chii, meldTiles) };
-            List<ScoredDiscard> ranked = DiscardEvaluator.Rank(after, newMelds, seen, ctx with { Closed = false });
-            int kuikaeOther = a == tile - 2 ? tile - 3 : a == tile + 1 ? tile + 3 : -1;
-            foreach (ScoredDiscard sd in ranked)
-            {
-                if (sd.Option.Shanten >= current || sd.Option.Tile == tile || sd.Option.Tile == kuikaeOther)
-                    continue;
-                if (sd.Option.Shanten == 0 && sd.Value <= 0)
-                    continue;
-                after[sd.Option.Tile]--;
-                int offPlan = 0;
-                for (int t = 0; t < Tiles.TypeCount; t++)
-                    if (Tiles.IsTerminalOrHonor(t))
-                        offPlan += after[t];
-                after[sd.Option.Tile]++;
-                if (offPlan <= sd.Option.Shanten)
-                    return new ChiSuggestion(true, a, b, sd.Option.Tile, sd.Option.Shanten, "fast kuitan chi", sd.Value);
             }
+
+            if (!OptionProperties.TryGetValue(key, out PropertyInfo? prop))
+                throw new ArgumentException(
+                    $"unknown candidate option '{key}'. Valid keys: legacy, {string.Join(", ", OptionProperties.Keys.Order())}");
+
+            object parsed = prop.PropertyType == typeof(bool)
+                ? ParseBool(key, value)
+                : int.TryParse(value, out int n) ? n : throw new ArgumentException($"option '{key}' needs an integer, got '{value}'");
+
+            EvalOptions copy = opts with { };
+            prop.SetValue(copy, parsed);
+            opts = copy;
         }
 
-        return normal;
+        return opts;
     }
+
+    private static bool ParseBool(string key, string value) => value.ToLowerInvariant() switch
+    {
+        "on" or "true" or "1" => true,
+        "off" or "false" or "0" => false,
+        _ => throw new ArgumentException($"option '{key}' needs on/off, got '{value}'"),
+    };
 }

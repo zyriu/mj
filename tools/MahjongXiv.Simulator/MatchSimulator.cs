@@ -20,20 +20,12 @@ internal sealed class SimStats
     public readonly int[] Riichis = new int[4];
     public readonly int[] Calls = new int[4];
     public readonly int[] Firsts = new int[4];
+    public readonly int[] Seconds = new int[4];
+    public readonly int[] Thirds = new int[4];
     public readonly int[] Fourths = new int[4];
     public readonly int[] PlacementSum = new int[4];
     public readonly long[] ScoreSum = new long[4];
-    public readonly long[] RatingSum = new long[4];
     public int Matches;
-
-    // FFXIV Advanced Ranked base placement deltas: 1st +60, 2nd +15, 3rd 0, 4th -30.
-    public static int AdvancedRatingDelta(int place) => place switch
-    {
-        1 => 60,
-        2 => 15,
-        3 => 0,
-        _ => -30,
-    };
 
     public void Add(SimStats other)
     {
@@ -54,10 +46,11 @@ internal sealed class SimStats
             Riichis[s] += other.Riichis[s];
             Calls[s] += other.Calls[s];
             Firsts[s] += other.Firsts[s];
+            Seconds[s] += other.Seconds[s];
+            Thirds[s] += other.Thirds[s];
             Fourths[s] += other.Fourths[s];
             PlacementSum[s] += other.PlacementSum[s];
             ScoreSum[s] += other.ScoreSum[s];
-            RatingSum[s] += other.RatingSum[s];
         }
     }
 }
@@ -184,8 +177,9 @@ internal static class MatchSimulator
         {
             stats.PlacementSum[s] += places[s];
             stats.ScoreSum[s] += scores[s];
-            stats.RatingSum[s] += SimStats.AdvancedRatingDelta(places[s]);
             if (places[s] == 1) stats.Firsts[s]++;
+            if (places[s] == 2) stats.Seconds[s]++;
+            if (places[s] == 3) stats.Thirds[s]++;
             if (places[s] == 4) stats.Fourths[s]++;
         }
 

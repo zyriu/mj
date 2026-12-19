@@ -4,6 +4,7 @@
     <Project Path="tests/MahjongXiv.Simulator.Tests/MahjongXiv.Simulator.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
+    <Project Path="tools/MahjongXiv.Engine.Baseline/MahjongXiv.Engine.Baseline.csproj" />
     <Project Path="tools/MahjongXiv.Simulator/MahjongXiv.Simulator.csproj" />
   </Folder>
   <Project Path="MahjongXiv.Engine/MahjongXiv.Engine.csproj" />

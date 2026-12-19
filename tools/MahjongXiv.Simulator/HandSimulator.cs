@@ -198,7 +198,17 @@ internal static class HandSimulator
                     bool anyHardOpen = AnyHardOpenThreat(players, turn, dealer, wall);
                     int[] seen = BuildSeen(players, turn, wall);
                     EvalContext ctx = EvalCtx(p, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall);
-                    KanSuggestion kan = policies[turn].SelfKan(p.Counts, p.Melds, ctx, oppRiichi, p.Riichi, seen, TileId.Type(drawId), anyHardOpen);
+                    SimKan kan = policies[turn].SelfKan(new KanQuery
+                    {
+                        Counts14 = p.Counts,
+                        Melds = p.Melds,
+                        Context = ctx,
+                        OpponentRiichi = oppRiichi,
+                        OwnRiichi = p.Riichi,
+                        Seen = seen,
+                        DrawnTile = TileId.Type(drawId),
+                        AnyHardOpenThreat = anyHardOpen,
+                    });
                     if (kan.Take && kan.Tile is >= 0 and < Tiles.TypeCount)
                     {
                         if (kan.IsAnkan && p.Counts[kan.Tile] >= 4)
@@ -252,7 +262,7 @@ internal static class HandSimulator
             else
             {
                 bool canRiichi = p.IsClosed && currentScores[turn] + deltas[turn] >= 1000 && wall.Remaining >= 4;
-                TurnDecision decision = policies[turn].Turn(BuildInput(players, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall, canRiichi));
+                SimTurn decision = policies[turn].Turn(BuildInput(players, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall, canRiichi));
                 if (decision.Discard < 0 || p.Counts[decision.Discard] <= 0)
                 {
                     discardType = TileId.Type(drawId);
@@ -295,7 +305,7 @@ internal static class HandSimulator
                     break;
 
                 // Pon has priority over Chi.
-                (int ponSeat, PonSuggestion ponSug) = FindPonCaller(players, policies, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, discardType, wall);
+                (int ponSeat, SimCall ponSug) = FindPonCaller(players, policies, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, discardType, akaLeft, wall);
                 if (ponSeat >= 0)
                 {
                     p.River.RemoveAt(p.River.Count - 1);
@@ -317,9 +327,18 @@ internal static class HandSimulator
                 {
                     bool anyRiichi = AnyOtherRiichi(players, chiSeat);
                     int[] seen = BuildSeen(players, chiSeat, wall);
-                    ChiSuggestion chiSug = policies[chiSeat].Chi(
-                        chiPlayer.Counts, chiPlayer.Melds, discardType,
-                        EvalCtx(chiPlayer, chiSeat, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall), anyRiichi, seen);
+                    SimCall chiSug = policies[chiSeat].Chi(new CallQuery
+                    {
+                        Counts13 = chiPlayer.Counts,
+                        Melds = chiPlayer.Melds,
+                        Tile = discardType,
+                        TileIsAka = akaLeft,
+                        Context = EvalCtx(chiPlayer, chiSeat, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall),
+                        OpponentRiichi = anyRiichi,
+                        Seen = seen,
+                        Threats = BuildThreats(players, chiSeat, dealer, wall),
+                        OwnRiver = chiPlayer.River,
+                    });
                     if (chiSug.Take
                         && chiSug.ConsumeA is >= 0 and < Tiles.TypeCount
                         && chiSug.ConsumeB is >= 0 and < Tiles.TypeCount
@@ -375,7 +394,7 @@ internal static class HandSimulator
         int forbidB)
     {
         SimPlayer p = players[turn];
-        TurnDecision after = policies[turn].Turn(BuildInput(players, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall, riichiAvailable: false));
+        SimTurn after = policies[turn].Turn(BuildInput(players, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall, riichiAvailable: false));
         int candidate = after.Discard;
 
         bool IsLegal(int t) => t is >= 0 and < Tiles.TypeCount && p.Counts[t] > 0 && t != forbidA && t != forbidB;
@@ -384,12 +403,9 @@ internal static class HandSimulator
             return candidate;
         if (IsLegal(preferred))
             return preferred;
-        if (after.Alternatives is { } alts)
-        {
-            foreach (EvaluatedOption opt in alts)
-                if (IsLegal(opt.Scored.Option.Tile))
-                    return opt.Scored.Option.Tile;
-        }
+        foreach (int t in after.Fallbacks)
+            if (IsLegal(t))
+                return t;
 
         for (int t = 0; t < Tiles.TypeCount; t++)
             if (IsLegal(t))
@@ -443,7 +459,7 @@ internal static class HandSimulator
         };
     }
 
-    private static (int Seat, PonSuggestion Suggestion) FindPonCaller(
+    private static (int Seat, SimCall Suggestion) FindPonCaller(
         SimPlayer[] players,
         SimPolicy[] policies,
         int discarder,
@@ -456,6 +472,7 @@ internal static class HandSimulator
         int[] currentScores,
         int[] deltas,
         int discardType,
+        bool discardIsAka,
         Wall wall)
     {
         for (int k = 1; k < 4; k++)
@@ -467,9 +484,18 @@ internal static class HandSimulator
 
             bool anyRiichi = AnyOtherRiichi(players, seat);
             int[] seen = BuildSeen(players, seat, wall);
-            PonSuggestion sug = policies[seat].Pon(
-                opp.Counts, opp.Melds, discardType,
-                EvalCtx(opp, seat, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall), anyRiichi, seen);
+            SimCall sug = policies[seat].Pon(new CallQuery
+            {
+                Counts13 = opp.Counts,
+                Melds = opp.Melds,
+                Tile = discardType,
+                TileIsAka = discardIsAka,
+                Context = EvalCtx(opp, seat, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall),
+                OpponentRiichi = anyRiichi,
+                Seen = seen,
+                Threats = BuildThreats(players, seat, dealer, wall),
+                OwnRiver = opp.River,
+            });
             if (sug.Take)
                 return (seat, sug);
         }
@@ -616,10 +642,25 @@ internal static class HandSimulator
         SimPlayer p = players[turn];
         int[] seen = BuildSeen(players, turn, wall);
 
+        return new TurnInput
+        {
+            Counts14 = p.Counts,
+            Melds = p.Melds,
+            Seen = seen,
+            Context = EvalCtx(p, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall),
+            Threats = BuildThreats(players, turn, dealer, wall),
+            OwnRiver = p.River,
+            RiichiAvailable = riichiAvailable,
+        };
+    }
+
+    /// <summary>Threats as seen from <paramref name="self"/>: every other seat in riichi, or with at least one open meld.</summary>
+    private static List<ThreatInfo> BuildThreats(SimPlayer[] players, int self, int dealer, Wall wall)
+    {
         var threats = new List<ThreatInfo>();
         for (int s = 0; s < 4; s++)
         {
-            if (s == turn)
+            if (s == self)
                 continue;
 
             if (players[s].Riichi)
@@ -642,16 +683,7 @@ internal static class HandSimulator
             }
         }
 
-        return new TurnInput
-        {
-            Counts14 = p.Counts,
-            Melds = p.Melds,
-            Seen = seen,
-            Context = EvalCtx(p, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall),
-            Threats = threats,
-            OwnRiver = p.River,
-            RiichiAvailable = riichiAvailable,
-        };
+        return threats;
     }
 
     private static WinContext WinCtx(

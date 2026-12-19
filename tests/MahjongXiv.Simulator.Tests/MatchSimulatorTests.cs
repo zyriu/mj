@@ -9,7 +9,7 @@ public class MatchSimulatorTests
 
     private static (int[] Scores, int Hands)[] PlaySelf(int matches, bool full)
     {
-        var policies = new[] { Policies.Shipped, Policies.Shipped, Policies.Shipped, Policies.Shipped };
+        var policies = new[] { LivePolicies.Shipped, LivePolicies.Shipped, LivePolicies.Shipped, LivePolicies.Shipped };
         var results = new (int[] Scores, int Hands)[matches];
         Parallel.For(0, matches, i =>
         {

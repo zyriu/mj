@@ -359,3 +359,6 @@ Engine tests: 145 passed, 0 failed (was 115). Simulator tests: 48 passed, 0 fail
 - `RoundLabel.TryParse` only sets `kyoku` when the number is a single digit 1-4 ("South 12" → wind parsed, kyoku −1).
 - Added one field the step did not list, `tileCountMismatchLogged`, to log the tile-count diagnostic once per hand.
 - The board summary keeps the existing round-wind text and adds the hand label next to it (e.g. `East · East 3 · honba 1`).
+
+### Review fix (after the step)
+- MahjongXiv/Windows/MainWindow.cs: when the hand index is known the table line shows only the hand label (`East 3 · honba 1`) instead of repeating the round wind (`East · East 3 · honba 1`). With an unknown index it still shows `East · hand ?`. Display only; plugin build 0 warnings, 0 errors.

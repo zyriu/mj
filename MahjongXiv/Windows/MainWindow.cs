@@ -109,7 +109,7 @@ public sealed class MainWindow : Window, IDisposable
             hand += " · all-last";
         if (ctx.Honba > 0)
             hand += $" · honba {ctx.Honba}";
-        ImGui.TextColored(Styling.TextDim, $"{board.Rules.Label} · {round} · {hand} · Seat {seat} · {kuitan} · ~{ctx.RemainingDraws} left");
+        ImGui.TextColored(Styling.TextDim, $"{board.Rules.Label} · {(ctx.RoundNumber >= 0 ? hand : $"{round} · {hand}")} · Seat {seat} · {kuitan} · ~{ctx.RemainingDraws} left");
 
         string threatBanner = BuildThreatBanner(board.Threats);
         if (board.Board is { DoraIndicators.Count: > 0 } b)

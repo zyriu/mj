@@ -185,7 +185,7 @@ public sealed record EvalOptions
     public bool PlacementRiichi { get; init; }
 
     /// <summary>At 1-shanten against a hard threat, push or fold by expected placement utility instead of a fixed point cutoff.</summary>
-    public bool OneShantenPushEv { get; init; }
+    public bool OneShantenPushEv { get; init; } = true;
 }
 
 /// <summary>

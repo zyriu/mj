@@ -556,3 +556,173 @@ Engine tests: 168 passed, 0 failed (was 145). Simulator and plugin build: 0 warn
 - `placement-check`: predictions with p < 1e-6 for the actual place (exact one-hand enumeration can give 0) are clamped to 1e-6 for the log-loss (13 quick, 7 full); the count is printed.
 - The model is overconfident for the leader: in both formats P(1st) bins 0.5-0.9 observe 4-9 points less than predicted, and low bins observe a bit more. Likely causes are what the design leaves out (dealer repeats and honba extending the match, carried riichi sticks, the all-last early ending inside `PlaceProbabilities`). ECE still passes; `PlacementKernel.Human` and the model design were not changed.
 - The simulator plays a very different game from the `Human` kernel: about twice as many draws (31% vs 15%), more tsumo (49% vs 38%), fewer tenpai seats at a draw (32% vs 42%), and fewer 12,000+ hands.
+
+## Step 05 — Tenpai push/fold and riichi/dama on placement utility   (commits 2c30f15..the commit adding this section, 2026-12-19)
+
+### What changed
+- MahjongXiv.Engine/DiscardEvaluator.cs: `EvalOptions.PlacementEv` (default `false`, also `false` in `Legacy`).
+- MahjongXiv.Engine/TurnPolicy.cs: `TenpaiWinEstimate` factored out of `EstimateTenpaiPushEv` (same numbers), `IsYakulessDama`, `ThreatCostU`, `WinU`, `TenpaiPushU`, `DecideTenpaiByUtility` (Part C, reasons end in ` [U]`), `DecideRiichiByUtility` (Part D, late match with known state); `riskAversion = 1.0` when the flag is on.
+- tests/MahjongXiv.Engine.Tests/PlacementEvTests.cs: 10 test cases (the 7 listed; test 7 is a 4-case theory).
+
+Flag-off equivalence before the gate: `vsbase 200 42` → `avg place:     2.5000 ± 0.0000   z = +0.00`.
+
+### Flags
+| Flag | zq | zf | zc | Verdict | Default now |
+|---|---|---|---|---|---|
+| PlacementEv (spec constants: mix 0.6/0.4, lock 0.07, self-draw 0.35) | -3.96 | -1.89 | -1.06 | REJECT | |
+| PlacementEv retune 1 (lock 0.02, self-draw 0.20) | -3.65 | -0.82 | -1.00 | REJECT | false |
+
+Only one of the two permitted retunes was used (reason under Deviations). The committed code keeps the spec constants (0.07 / 0.35); retune 1 was reverted because it also failed.
+
+```
+### gate placementev=on (spec constants)
+candidate: placementev=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44076 hands, 374.5s
+  avg place:     2.5210 ± 0.0053   z = -3.96
+  places:        1st 23.5%  2nd 25.9%  3rd 25.7%  4th 24.9%
+  rating/game:   -0.42   (= 20 x (2.5 - avg place))
+  score vs table: -551 ± 42
+  win 16.5%  deal-in 8.6% (avg 5020)  riichi 17.7%  call 19.1%  draws 30.6%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 43463 hands, 368.4s
+  avg place:     2.5143 ± 0.0075   z = -1.89
+  places:        1st 24.0%  2nd 25.8%  3rd 25.0%  4th 25.2%
+  rating/game:   -0.29   (= 20 x (2.5 - avg place))
+  score vs table: -700 ± 84
+  win 16.8%  deal-in 8.5% (avg 5076)  riichi 19.1%  call 19.2%  draws 30.1%
+gate zc: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 7, 43781 hands, 357.4s
+  avg place:     2.5055 ± 0.0052   z = -1.06
+  places:        1st 23.8%  2nd 26.4%  3rd 25.2%  4th 24.6%
+  rating/game:   -0.11   (= 20 x (2.5 - avg place))
+  score vs table: -444 ± 41
+  win 17.0%  deal-in 8.7% (avg 4858)  riichi 17.6%  call 19.7%  draws 29.3%
+GATE placementev=on: zq=-3.96 zf=-1.89 zc=-1.06 combined=-4.14  => REJECT
+### gate placementev=on (retune 1: lockRisk 0.02, self-draw 0.20)
+candidate: placementev=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44071 hands, 369.9s
+  avg place:     2.5189 ± 0.0052   z = -3.65
+  places:        1st 23.7%  2nd 25.6%  3rd 25.8%  4th 24.9%
+  rating/game:   -0.38   (= 20 x (2.5 - avg place))
+  score vs table: -491 ± 41
+  win 16.5%  deal-in 8.6% (avg 5027)  riichi 18.1%  call 19.1%  draws 30.7%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 43444 hands, 367.9s
+  avg place:     2.5060 ± 0.0074   z = -0.82
+  places:        1st 24.4%  2nd 25.6%  3rd 24.9%  4th 25.1%
+  rating/game:   -0.12   (= 20 x (2.5 - avg place))
+  score vs table: -575 ± 81
+  win 16.8%  deal-in 8.5% (avg 5073)  riichi 19.5%  call 19.2%  draws 30.1%
+gate zc: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 7, 43776 hands, 368.6s
+  avg place:     2.5050 ± 0.0050   z = -1.00
+  places:        1st 23.8%  2nd 26.5%  3rd 25.1%  4th 24.6%
+  rating/game:   -0.10   (= 20 x (2.5 - avg place))
+  score vs table: -407 ± 40
+  win 16.9%  deal-in 8.8% (avg 4859)  riichi 18.1%  call 19.6%  draws 29.4%
+GATE placementev=on: zq=-3.65 zf=-0.82 zc=-1.00 combined=-3.16  => REJECT
+```
+
+Diagnosis on a non-gate seed (`ab 1500 1001 placementev=on`; one part disabled by a temporary, uncommitted environment switch; retune variants likewise set by temporary environment variables):
+```
+### Part C only (push/fold under threat)
+Candidate vs 3x Shipped (quick-east): 1500 matches x 4 seats, seed 1001, 32838 hands, 587.0s
+  avg place:     2.4960 ± 0.0048   z = +0.83
+  places:        1st 24.4%  2nd 25.9%  3rd 25.4%  4th 24.4%
+  rating/game:   +0.08   (= 20 x (2.5 - avg place))
+  score vs table: -152 ± 41
+  win 17.1%  deal-in 8.4% (avg 4988)  riichi 19.9%  call 19.7%  draws 30.0%
+### Part D only (uncontested late riichi/dama)
+Candidate vs 3x Shipped (quick-east): 1500 matches x 4 seats, seed 1001, 32957 hands, 586.4s
+  avg place:     2.5108 ± 0.0044   z = -2.49
+  places:        1st 24.4%  2nd 25.2%  3rd 25.4%  4th 25.1%
+  rating/game:   -0.22   (= 20 x (2.5 - avg place))
+  score vs table: -173 ± 36
+  win 17.4%  deal-in 8.5% (avg 4990)  riichi 18.3%  call 19.6%  draws 29.1%
+### C+D, lockRisk 0.02, self-draw 0.35
+Candidate vs 3x Shipped (quick-east): 1500 matches x 4 seats, seed 1001, 32860 hands, 928.0s
+  avg place:     2.5073 ± 0.0058   z = -1.26
+  places:        1st 23.7%  2nd 26.1%  3rd 25.8%  4th 24.3%
+  rating/game:   -0.15   (= 20 x (2.5 - avg place))
+  score vs table: -333 ± 47
+  win 17.1%  deal-in 8.3% (avg 4983)  riichi 18.0%  call 19.7%  draws 29.6%
+### C+D, lockRisk 0.02, self-draw 0.20
+Candidate vs 3x Shipped (quick-east): 1500 matches x 4 seats, seed 1001, 32859 hands, 930.5s
+  avg place:     2.5065 ± 0.0058   z = -1.13
+  places:        1st 23.8%  2nd 26.1%  3rd 25.8%  4th 24.3%
+  rating/game:   -0.13   (= 20 x (2.5 - avg place))
+  score vs table: -327 ± 47
+  win 17.1%  deal-in 8.3% (avg 4985)  riichi 18.0%  call 19.7%  draws 29.6%
+### C+D, lockRisk 0.00, self-draw 0.20
+Candidate vs 3x Shipped (quick-east): 1500 matches x 4 seats, seed 1001, 32864 hands, 932.8s
+  avg place:     2.5048 ± 0.0057   z = -0.85
+  places:        1st 23.8%  2nd 26.1%  3rd 25.9%  4th 24.2%
+  rating/game:   -0.10   (= 20 x (2.5 - avg place))
+  score vs table: -312 ± 47
+  win 17.1%  deal-in 8.3% (avg 4975)  riichi 18.2%  call 19.7%  draws 29.6%
+```
+
+### Cumulative (paste the simulator output lines)
+No flag default changed, so these match Step 4 exactly.
+```
+### vsbase 2000 42
+Candidate vs 3x V4Baseline (quick-east): 2000 matches x 4 seats, seed 42, 44176 hands, 1551.7s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 17.0%  deal-in 8.6% (avg 5049)  riichi 20.5%  call 19.1%  draws 30.8%
+### vsbase full 1000 42
+Candidate vs 3x V4Baseline (hanchan): 1000 matches x 4 seats, seed 42, 43444 hands, 1536.5s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 17.2%  deal-in 8.6% (avg 5069)  riichi 20.7%  call 19.1%  draws 30.1%
+### lobby 1000 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 657.2s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 668.4s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+  paired (Candidate - V4Baseline): avg place +0.0000 ± 0.0000   z = +0.00
+### lobby full 500 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 647.6s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 683.2s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+  paired (Candidate - V4Baseline): avg place +0.0000 ± 0.0000   z = +0.00
+```
+(The four runs were started in parallel, so their wall times are about 4x the Step 4 times; the results are unaffected.)
+
+self 300 42 speed: 101.4 hands/s (Step 4: 102.4)
+```
+### self 300 42
+self-play (quick-east): 300 matches, 1690 hands, seed 42, 16.7s (101.4 hands/s)
+  outcomes: 1121 wins (545 tsumo / 576 ron), 542 exhaustive draws (32.1%), 27 abortive draws (1.6%)
+  avg win: 6053 points, 3.23 han
+```
+
+### Tests
+Engine tests: 178 passed, 0 failed (was 168). Simulator and plugin build: 0 warnings, 0 errors.
+
+### Deviations and open questions
+- **The loss comes from Part D, not Part C.** On seed 1001, Part C alone is z = +0.83, Part D alone is z = -2.49, and Part D cuts the riichi rate from about 20.5% to about 18%. The two Part D constants the step lets me retune (lock risk, self-draw factor) barely change the riichi rate (18.0-18.2% across three variants). The likely cause is outside what retunes may touch: in the dama-with-yaku branch, `pD = DamaValue / (100 × DamaAvgPoints)` comes out above `pR = RiichiValue / (100 × AvgPoints)` for the same wait. Example: tanyao pinfu 4s-7s, pD 0.87 vs pR 0.77. Either `RiichiValue` carries win-rate scaling that this ratio does not undo, or `AvgPoints` and `RiichiValue` are on different bases. So dama starts ahead before utility is applied. The 0.6/0.4 ron/tsumo mix enters both sides alike and cannot fix this, so I did not use the second retune. Suggested follow-up for a later step: derive pR and pD from the same win-rate model (e.g. `TenpaiWinEstimate` with no threats), or test Part C alone behind its own flag.
+- `PlacementEval.Create` is called inside the tenpai-utility branch (`DecideTenpaiByUtility`), not at the top of `DecideUnderThreat`. It is the same value at the same decision, just not built for soft-threat / 1-shanten / 2+-shanten paths that never use it.
+- `ThreatCostU` reuses a `[ThreadStatic]` single-element array (the simulator may run seats on several threads).
+- Reasons on the utility path get ` [U]` appended after the full reason, i.e. after ` + riichi` / ` (dama)` and after the fold tag.
+- Part C runs whenever the flag is on, including when `PlacementEval.IsStateKnown` is false (the spec puts the known-state guard only on Part D).
+- Test 6's expectations were recorded from the flag-off engine: the mangan-ryanmen scenario declares chasing riichi (`DeclareRiichi = true`); the chasing-riichi scenario stays dama on genbutsu 1z without folding. The originals did not assert these flags. Flag-off identity also holds from `vsbase 200 42` = 2.5000 ± 0.0000.
+- Test 4's hand (`3455m567p23467s99s`, only tenpai cut 5m) is dama 1,000 / riichi ~3,600 rather than "about 2,000". It is the cheapest single-live-middle-cut tenpai I found where the flag-on and flag-off engines disagree (flag off pushes).
+- Test 1 also checks that with `ScoreAwareness = false` the points path riichis but the utility path keeps dama, so the existing lead-protection rule cannot make the test pass on its own.

@@ -54,8 +54,13 @@ public static class CallPolicy
         CallExtras? extras = null)
     {
         extras ??= CallExtras.None;
-        if (tile < 0 || tile >= Tiles.TypeCount || counts13[tile] < 2 || opponentRiichi)
+        EvalOptions opts = extras.Options;
+        bool riichiRoutes = opts.CallKeiten || opts.CallThreatAware;
+        if (tile < 0 || tile >= Tiles.TypeCount || counts13[tile] < 2 || (opponentRiichi && !riichiRoutes))
             return new PonSuggestion(false, -1, 8, opponentRiichi ? "avoid opening into riichi" : "cannot pon");
+
+        // With CallKeiten / CallThreatAware on, a riichi no longer returns at once, but the normal routes stay closed to it.
+        bool normalRoutesAllowed = !opponentRiichi;
 
         melds ??= Array.Empty<Meld>();
         int current = ShantenCalculator.Calculate(counts13, melds.Count);
@@ -65,7 +70,8 @@ public static class CallPolicy
         after[tile] -= 2;
 
         var newMelds = AppendMeld(melds, new Meld(MeldKind.Pon, [tile, tile, tile]));
-        EvalContext openCtx = ctx with { Closed = false };
+        // A called red five sits in the meld: a guaranteed dora.
+        EvalContext openCtx = ctx with { Closed = false, MeldAka = ctx.MeldAka + (extras.OfferedIsAka ? 1 : 0) };
         int[] effectiveSeen = seen ?? BuildFallbackSeen(counts13, melds, tile);
 
         List<ScoredDiscard> postDiscards = DiscardEvaluator.Rank(after, newMelds, effectiveSeen, openCtx);
@@ -77,15 +83,59 @@ public static class CallPolicy
         int bestShanten = postDiscards[0].Option.Shanten;
         int bestCut = postDiscards[0].Option.Tile;
         if (bestShanten >= current)
-            return new PonSuggestion(false, bestCut, bestShanten, "does not advance shanten");
+        {
+            // The ranking can put a yakuless tenpai below a 1-shanten; keiten looks at every cut.
+            if (TryFindKeitenCut(current, postDiscards, effectiveSeen, ctx, extras, out ScoredDiscard lateKeiten))
+                return new PonSuggestion(true, lateKeiten.Option.Tile, 0, "keiten pon", lateKeiten.Value);
+            return new PonSuggestion(false, bestCut, bestShanten, opponentRiichi ? "avoid opening into riichi" : "does not advance shanten");
+        }
 
-        bool allLastLead = ctx.IsAllLast && ctx.Placement() == 1;
+        bool allLastLead = IsAllLastLead(ctx, opts);
+        string? veto = null;
+
+        if (normalRoutesAllowed || opts.CallThreatAware)
+        {
+            // Facing a riichi this is the probe of Part E: find what the routes would take, then apply the riichi checks.
+            PonSuggestion? routed = TryPonRoutes(
+                counts13, after, melds, newMelds, tile, postDiscards, bestShanten, effectiveSeen, ctx, openCtx, allLastLead, opts);
+            if (routed is { } r)
+            {
+                veto = RouteVeto(r.BestDiscard, r.ResultingShanten, opponentRiichi, postDiscards, effectiveSeen, ctx, extras);
+                if (veto is null)
+                    return opponentRiichi ? r with { Reason = "vs riichi: " + r.Reason } : r;
+            }
+        }
+
+        if (TryFindKeitenCut(current, postDiscards, effectiveSeen, ctx, extras, out ScoredDiscard keiten))
+            return new PonSuggestion(true, keiten.Option.Tile, 0, "keiten pon", keiten.Value);
+
+        if (opponentRiichi)
+            return new PonSuggestion(false, bestCut, bestShanten, "avoid opening into riichi");
+        return new PonSuggestion(false, bestCut, bestShanten, veto ?? "no viable open yaku");
+    }
+
+    /// <summary>The open-yaku routes of <see cref="EvaluatePon"/>, in order; null when none applies.</summary>
+    private static PonSuggestion? TryPonRoutes(
+        ReadOnlySpan<int> counts13,
+        ReadOnlySpan<int> after,
+        IReadOnlyList<Meld> melds,
+        List<Meld> newMelds,
+        int tile,
+        List<ScoredDiscard> postDiscards,
+        int bestShanten,
+        int[] effectiveSeen,
+        EvalContext ctx,
+        EvalContext openCtx,
+        bool allLastLead,
+        EvalOptions opts)
+    {
+        bool loose = opts.CallLoose;
 
         // 1. Yakuhai pon (calling the yakuhai tile itself) or advancing with an already-secured yakuhai.
         bool callingYakuhai = IsYakuhai(tile, ctx);
         if (TryFindYakuhaiCut(after, newMelds, postDiscards, bestShanten, ctx, out ScoredDiscard yakuSd))
         {
-            int dora = DoraValueAfterCut(counts13, after, newMelds, yakuSd.Option.Tile, ctx, excludeTerminalsAndHonors: false);
+            int dora = DoraValueAfterCut(counts13, after, newMelds, yakuSd.Option.Tile, openCtx, excludeTerminalsAndHonors: false);
             bool doubleYakuhai = IsDoubleYakuhai(tile, ctx) || CountYakuhaiTriplets(after, newMelds, yakuSd.Option.Tile, ctx) >= 2;
 
             if (ShouldAcceptYakuhaiCall(
@@ -97,7 +147,8 @@ public static class CallPolicy
                     dora: dora,
                     doubleYakuhai: doubleYakuhai,
                     allLastLead: allLastLead,
-                    ctx: ctx))
+                    ctx: ctx,
+                    loose: loose))
             {
                 string label = callingYakuhai ? $"yakuhai pon ({Tiles.Name(tile)})" : "advances with secured yakuhai";
                 return new PonSuggestion(true, yakuSd.Option.Tile, bestShanten, label, yakuSd.Value);
@@ -107,7 +158,7 @@ public static class CallPolicy
         // 2. Valid open tanyao route (kuitan ON, simple tile, no terminal/honor melds).
         if (ctx.Kuitan && Tiles.IsNumber(tile) && !Tiles.IsTerminal(tile))
         {
-            if (TryFindCleanTanyaoCut(counts13, after, newMelds, postDiscards, bestShanten, ctx, allLastLead, isPon: true,
+            if (TryFindCleanTanyaoCut(counts13, after, newMelds, postDiscards, bestShanten, ctx, openCtx, allLastLead, isPon: true, loose,
                     out int tanyaoCut, out long tanyaoVal, out int dora))
             {
                 return new PonSuggestion(true, tanyaoCut, bestShanten, $"kuitan pon ({dora} dora)", tanyaoVal);
@@ -117,7 +168,7 @@ public static class CallPolicy
         // 3. Atozuke (back-calling) with a live yakuhai pair: calling to tenpai (waiting on the live yakuhai pair)
         // or a wide 1-shanten with dora / dealer / mid-game when at least 1 copy of the yakuhai remains live!
         if (bestShanten <= 1
-            && TryFindAtozukeCut(counts13, after, newMelds, postDiscards, bestShanten, effectiveSeen, ctx, allLastLead,
+            && TryFindAtozukeCut(counts13, after, newMelds, postDiscards, bestShanten, effectiveSeen, ctx, openCtx, allLastLead,
                 out int atoCut, out long atoVal, out int atoYakuhai))
         {
             return new PonSuggestion(true, atoCut, bestShanten, $"atozuke pon ({Tiles.Name(atoYakuhai)} pair)", atoVal);
@@ -126,14 +177,21 @@ public static class CallPolicy
         // 4. Flush route (honitsu / chinitsu): advancing to <= 1 shanten (or 2-shanten with strong flush + dora/dealer).
         if (bestShanten <= 2 && TryFindFlushCut(after, newMelds, postDiscards, bestShanten, out int flushCut, out bool chinitsu, out long flushVal))
         {
-            int flushDora = DoraValueAfterCut(counts13, after, newMelds, flushCut, ctx, excludeTerminalsAndHonors: false);
+            int flushDora = DoraValueAfterCut(counts13, after, newMelds, flushCut, openCtx, excludeTerminalsAndHonors: false);
             if (bestShanten == 0
                 || (bestShanten == 1 && (flushDora >= 1 || chinitsu || ctx.Dealer || ctx.RemainingDraws <= 36))
                 || (bestShanten == 2 && (chinitsu || flushDora >= 1)))
                 return new PonSuggestion(true, flushCut, bestShanten, chinitsu ? "chinitsu pon" : "honitsu pon", flushVal);
         }
 
-        return new PonSuggestion(false, bestCut, bestShanten, "no viable open yaku");
+        // 5. Toitoi route (CallToitoi).
+        if (opts.CallToitoi
+            && TryFindToitoiCut(counts13, after, melds, newMelds, postDiscards, bestShanten, ctx, openCtx, out ScoredDiscard toitoiSd))
+        {
+            return new PonSuggestion(true, toitoiSd.Option.Tile, bestShanten, "toitoi pon", toitoiSd.Value);
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -146,8 +204,13 @@ public static class CallPolicy
         CallExtras? extras = null)
     {
         extras ??= CallExtras.None;
-        if (opponentRiichi || !Tiles.IsNumber(tile))
+        EvalOptions opts = extras.Options;
+        bool riichiRoutes = opts.CallKeiten || opts.CallThreatAware;
+        if ((opponentRiichi && !riichiRoutes) || !Tiles.IsNumber(tile))
             return new ChiSuggestion(false, -1, -1, -1, 8, opponentRiichi ? "avoid opening into riichi" : "cannot chi");
+
+        // With CallKeiten / CallThreatAware on, a riichi no longer returns at once, but the normal routes stay closed to it.
+        bool normalRoutesAllowed = !opponentRiichi;
 
         melds ??= Array.Empty<Meld>();
         int current = ShantenCalculator.Calculate(counts13, melds.Count);
@@ -165,12 +228,14 @@ public static class CallPolicy
         if (comboCount == 0)
             return new ChiSuggestion(false, -1, -1, -1, current, "no legal chi shape");
 
-        EvalContext openCtx = ctx with { Closed = false };
+        // A called red five sits in the meld: a guaranteed dora.
+        EvalContext openCtx = ctx with { Closed = false, MeldAka = ctx.MeldAka + (extras.OfferedIsAka ? 1 : 0) };
         int[] effectiveSeen = seen ?? BuildFallbackSeen(counts13, melds, tile);
-        bool allLastLead = ctx.IsAllLast && ctx.Placement() == 1;
+        bool allLastLead = IsAllLastLead(ctx, opts);
 
         ChiSuggestion best = new(false, -1, -1, -1, current, "no viable open yaku");
         long bestScore = long.MinValue;
+        string? veto = null;
         Span<int> after = stackalloc int[Tiles.TypeCount];
 
         for (int i = 0; i < comboCount; i++)
@@ -200,64 +265,45 @@ public static class CallPolicy
 
             int postShanten = postDiscards[0].Option.Shanten;
             if (postShanten >= current)
+            {
+                // The ranking can put a yakuless tenpai below a 1-shanten; keiten looks at every cut.
+                if (TryFindKeitenCut(current, postDiscards, effectiveSeen, ctx, extras, out ScoredDiscard lateKeiten)
+                    && (!best.Take || best.ResultingShanten > 0 || lateKeiten.Value > bestScore))
+                {
+                    best = new ChiSuggestion(true, a, b, lateKeiten.Option.Tile, 0, "keiten chi", lateKeiten.Value);
+                    bestScore = lateKeiten.Value;
+                }
+
                 continue;
+            }
 
             int chosenCut = -1;
             string? reason = null;
             long score = postDiscards[0].Value;
 
-            if (TryFindYakuhaiCut(after, newMelds, postDiscards, postShanten, ctx, out ScoredDiscard yakuSd))
+            if ((normalRoutesAllowed || opts.CallThreatAware)
+                && TryChiRoutes(counts13, after, melds, newMelds, meldTiles, postDiscards, postShanten, effectiveSeen, ctx, openCtx, allLastLead, opts,
+                    out int routeCut, out long routeScore, out string? routeReason))
             {
-                int dora = DoraValueAfterCut(counts13, after, newMelds, yakuSd.Option.Tile, ctx, excludeTerminalsAndHonors: false);
-                bool doubleYakuhai = CountYakuhaiTriplets(after, newMelds, yakuSd.Option.Tile, ctx) >= 2;
-                if (ShouldAcceptYakuhaiCall(
-                        callingYakuhai: false,
-                        wasClosed: ctx.Closed,
-                        existingMelds: melds.Count,
-                        postShanten: postShanten,
-                        postSd: yakuSd,
-                        dora: dora,
-                        doubleYakuhai: doubleYakuhai,
-                        allLastLead: allLastLead,
-                        ctx: ctx))
+                string? comboVeto = RouteVeto(routeCut, postShanten, opponentRiichi, postDiscards, effectiveSeen, ctx, extras);
+                if (comboVeto is null)
                 {
-                    chosenCut = yakuSd.Option.Tile;
-                    score = yakuSd.Value;
-                    reason = "advances with secured yakuhai";
+                    chosenCut = routeCut;
+                    score = routeScore;
+                    reason = opponentRiichi ? "vs riichi: " + routeReason : routeReason;
+                }
+                else
+                {
+                    veto = comboVeto;
                 }
             }
 
-            if (chosenCut < 0 && ctx.Kuitan && !Tiles.IsTerminal(meldTiles[0]) && !Tiles.IsTerminal(meldTiles[2]))
+            if (chosenCut < 0 && TryFindKeitenCut(current, postDiscards, effectiveSeen, ctx, extras, out ScoredDiscard keiten))
             {
-                if (TryFindCleanTanyaoCut(counts13, after, newMelds, postDiscards, postShanten, ctx, allLastLead, isPon: false,
-                        out int tanyaoCut, out long tanyaoVal, out int dora))
-                {
-                    chosenCut = tanyaoCut;
-                    score = tanyaoVal;
-                    reason = $"kuitan chi ({dora} dora)";
-                }
-            }
-
-            if (chosenCut < 0 && postShanten <= 1
-                && TryFindAtozukeCut(counts13, after, newMelds, postDiscards, postShanten, effectiveSeen, ctx, allLastLead,
-                    out int atoCut, out long atoVal, out int atoYakuhai))
-            {
-                chosenCut = atoCut;
-                score = atoVal;
-                reason = $"atozuke chi ({Tiles.Name(atoYakuhai)} pair)";
-            }
-
-            if (chosenCut < 0 && postShanten <= 2 && TryFindFlushCut(after, newMelds, postDiscards, postShanten, out int flushCut, out bool chinitsu, out long flushVal))
-            {
-                int flushDora = DoraValueAfterCut(counts13, after, newMelds, flushCut, ctx, excludeTerminalsAndHonors: false);
-                if (postShanten == 0
-                    || (postShanten == 1 && (flushDora >= 1 || chinitsu || ctx.Dealer || ctx.RemainingDraws <= 36))
-                    || (postShanten == 2 && (chinitsu || flushDora >= 1)))
-                {
-                    chosenCut = flushCut;
-                    score = flushVal;
-                    reason = chinitsu ? "chinitsu chi" : "honitsu chi";
-                }
+                chosenCut = keiten.Option.Tile;
+                score = keiten.Value;
+                reason = "keiten chi";
+                postShanten = 0;
             }
 
             if (chosenCut < 0 || reason is null)
@@ -270,7 +316,304 @@ public static class CallPolicy
             }
         }
 
+        if (!best.Take && opponentRiichi)
+            return best with { Reason = "avoid opening into riichi" };
+        if (!best.Take && veto is not null)
+            return best with { Reason = veto };
         return best;
+    }
+
+    /// <summary>The open-yaku routes of <see cref="EvaluateChi"/> for one combination, in order.</summary>
+    private static bool TryChiRoutes(
+        ReadOnlySpan<int> counts13,
+        ReadOnlySpan<int> after,
+        IReadOnlyList<Meld> melds,
+        List<Meld> newMelds,
+        int[] meldTiles,
+        List<ScoredDiscard> postDiscards,
+        int postShanten,
+        int[] effectiveSeen,
+        EvalContext ctx,
+        EvalContext openCtx,
+        bool allLastLead,
+        EvalOptions opts,
+        out int chosenCut,
+        out long score,
+        out string? reason)
+    {
+        chosenCut = -1;
+        score = 0;
+        reason = null;
+        bool loose = opts.CallLoose;
+
+        if (TryFindYakuhaiCut(after, newMelds, postDiscards, postShanten, ctx, out ScoredDiscard yakuSd))
+        {
+            int dora = DoraValueAfterCut(counts13, after, newMelds, yakuSd.Option.Tile, openCtx, excludeTerminalsAndHonors: false);
+            bool doubleYakuhai = CountYakuhaiTriplets(after, newMelds, yakuSd.Option.Tile, ctx) >= 2;
+            if (ShouldAcceptYakuhaiCall(
+                    callingYakuhai: false,
+                    wasClosed: ctx.Closed,
+                    existingMelds: melds.Count,
+                    postShanten: postShanten,
+                    postSd: yakuSd,
+                    dora: dora,
+                    doubleYakuhai: doubleYakuhai,
+                    allLastLead: allLastLead,
+                    ctx: ctx,
+                    loose: loose))
+            {
+                chosenCut = yakuSd.Option.Tile;
+                score = yakuSd.Value;
+                reason = "advances with secured yakuhai";
+                return true;
+            }
+        }
+
+        if (ctx.Kuitan && !Tiles.IsTerminal(meldTiles[0]) && !Tiles.IsTerminal(meldTiles[2]))
+        {
+            if (TryFindCleanTanyaoCut(counts13, after, newMelds, postDiscards, postShanten, ctx, openCtx, allLastLead, isPon: false, loose,
+                    out int tanyaoCut, out long tanyaoVal, out int dora))
+            {
+                chosenCut = tanyaoCut;
+                score = tanyaoVal;
+                reason = $"kuitan chi ({dora} dora)";
+                return true;
+            }
+        }
+
+        if (postShanten <= 1
+            && TryFindAtozukeCut(counts13, after, newMelds, postDiscards, postShanten, effectiveSeen, ctx, openCtx, allLastLead,
+                out int atoCut, out long atoVal, out int atoYakuhai))
+        {
+            chosenCut = atoCut;
+            score = atoVal;
+            reason = $"atozuke chi ({Tiles.Name(atoYakuhai)} pair)";
+            return true;
+        }
+
+        if (postShanten <= 2 && TryFindFlushCut(after, newMelds, postDiscards, postShanten, out int flushCut, out bool chinitsu, out long flushVal))
+        {
+            int flushDora = DoraValueAfterCut(counts13, after, newMelds, flushCut, openCtx, excludeTerminalsAndHonors: false);
+            if (postShanten == 0
+                || (postShanten == 1 && (flushDora >= 1 || chinitsu || ctx.Dealer || ctx.RemainingDraws <= 36))
+                || (postShanten == 2 && (chinitsu || flushDora >= 1)))
+            {
+                chosenCut = flushCut;
+                score = flushVal;
+                reason = chinitsu ? "chinitsu chi" : "honitsu chi";
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// All-last 1st place relaxes many call thresholds. With <see cref="EvalOptions.CallPlacement"/> a late-match
+    /// 1st place with a 4,000+ lead counts too.
+    /// </summary>
+    private static bool IsAllLastLead(EvalContext ctx, EvalOptions opts)
+        => (ctx.IsAllLast && ctx.Placement() == 1)
+           || (opts.CallPlacement && ctx.IsLateMatch && ctx.Placement() == 1 && ctx.MarginToLeader() >= 4000);
+
+    /// <summary>
+    /// Checks a route's chosen call after the routes found it. Returns null to allow it, or the decline reason.
+    /// Facing a riichi (only reached with <see cref="EvalOptions.CallThreatAware"/> on) the call must be a high-value
+    /// tenpai with a genbutsu cut. Otherwise a dangerous follow-up against a hard open threat, or (CallPlacement) an
+    /// all-last win that would not improve placement, declines it.
+    /// </summary>
+    private static string? RouteVeto(
+        int cut,
+        int postShanten,
+        bool opponentRiichi,
+        List<ScoredDiscard> postDiscards,
+        int[] seen,
+        EvalContext ctx,
+        CallExtras extras)
+    {
+        EvalOptions opts = extras.Options;
+        IReadOnlyList<ThreatInfo>? threats = extras.Threats;
+        ScoredDiscard sd = FindCut(postDiscards, cut);
+
+        if (opponentRiichi)
+        {
+            if (!opts.CallThreatAware || postShanten != 0 || threats is not { Count: > 0 })
+                return "avoid opening into riichi";
+            if (sd.AvgWinPoints < (ctx.Dealer ? VsRiichiMinPointsDealer : VsRiichiMinPoints))
+                return "avoid opening into riichi";
+            if (DangerCalculator.Assess(cut, threats, seen, ctx.RoundWind, ctx.DoraIndicators, ctx.RemainingDraws).Score != 0)
+                return "avoid opening into riichi";
+        }
+        else if (opts.CallThreatAware && threats is { Count: > 0 } && AnyHardThreat(threats)
+                 && DangerCalculator.Assess(cut, threats, seen, ctx.RoundWind, ctx.DoraIndicators, ctx.RemainingDraws).Score >= FollowUpDangerVeto)
+        {
+            return "follow-up cut too dangerous";
+        }
+
+        if (opts.CallPlacement && postShanten == 0 && ctx.IsAllLast && !ctx.Dealer && ctx.Closed)
+        {
+            PlacementEval pe = PlacementEval.Create(ctx);
+            if (pe.IsStateKnown)
+            {
+                int points = sd.AvgWinPoints + ctx.Honba * 300 + ctx.RiichiSticks * 1000;
+                double gain = 0.6 * pe.WinGain(points, tsumo: false) + 0.4 * pe.WinGain(points, tsumo: true) + pe.BaselineShift;
+                if (gain < PlacementMinGain)
+                    return "win would not improve placement";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Minimum average win (non-dealer) for a tenpai call into a riichi (CallThreatAware).</summary>
+    private const int VsRiichiMinPoints = 7700;
+
+    /// <summary>Minimum average win (dealer) for a tenpai call into a riichi (CallThreatAware).</summary>
+    private const int VsRiichiMinPointsDealer = 11000;
+
+    /// <summary>Follow-up cut danger score that declines a call against a hard open threat (CallThreatAware).</summary>
+    private const int FollowUpDangerVeto = 40;
+
+    /// <summary>Highest danger score a keiten cut may have against current threats (CallKeiten).</summary>
+    private const int KeitenMaxDanger = 12;
+
+    /// <summary>Latest wall depth (draws left) at which a keiten call is considered (CallKeiten).</summary>
+    private const int KeitenMaxDraws = 10;
+
+    /// <summary>Minimum placement-utility gain from the win for an all-last opening call (CallPlacement).</summary>
+    private const double PlacementMinGain = 0.5;
+
+    private static bool AnyHardThreat(IReadOnlyList<ThreatInfo> threats)
+    {
+        foreach (ThreatInfo t in threats)
+            if (t.IsHardThreat)
+                return true;
+        return false;
+    }
+
+    private static ScoredDiscard FindCut(List<ScoredDiscard> postDiscards, int cut)
+    {
+        foreach (ScoredDiscard sd in postDiscards)
+            if (sd.Option.Tile == cut)
+                return sd;
+        return default;
+    }
+
+    /// <summary>
+    /// Keiten (CallKeiten): with 10 or fewer draws left, call from 1-shanten to tenpai without needing a yaku,
+    /// cutting the least dangerous tenpai tile; against threats that cut must score at most 12.
+    /// The post-call best shanten is the lowest over all legal cuts.
+    /// </summary>
+    private static bool TryFindKeitenCut(
+        int current,
+        List<ScoredDiscard> postDiscards,
+        int[] seen,
+        EvalContext ctx,
+        CallExtras extras,
+        out ScoredDiscard chosen)
+    {
+        chosen = default;
+        if (!extras.Options.CallKeiten || ctx.RemainingDraws > KeitenMaxDraws || current != 1)
+            return false;
+
+        IReadOnlyList<ThreatInfo>? threats = extras.Threats;
+        int bestDanger = int.MaxValue;
+        bool found = false;
+        foreach (ScoredDiscard sd in postDiscards)
+        {
+            if (sd.Option.Shanten != 0)
+                continue;
+            if (threats is not { Count: > 0 })
+            {
+                chosen = sd;
+                return true;
+            }
+
+            int danger = DangerCalculator.Assess(sd.Option.Tile, threats, seen, ctx.RoundWind, ctx.DoraIndicators, ctx.RemainingDraws).Score;
+            if (danger <= KeitenMaxDanger && danger < bestDanger)
+            {
+                bestDanger = danger;
+                chosen = sd;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// Toitoi route (CallToitoi): no chi melds, 12+ draws left, cut an isolated tile at the best shanten,
+    /// toitoi distance at most 1 after it, and some value (toitoi tenpai, dora, dealer, or a yakuhai pair).
+    /// </summary>
+    private static bool TryFindToitoiCut(
+        ReadOnlySpan<int> counts13,
+        ReadOnlySpan<int> after,
+        IReadOnlyList<Meld> melds,
+        List<Meld> newMelds,
+        List<ScoredDiscard> postDiscards,
+        int bestShanten,
+        EvalContext ctx,
+        EvalContext openCtx,
+        out ScoredDiscard chosen)
+    {
+        chosen = default;
+        foreach (Meld m in melds)
+            if (m.Kind == MeldKind.Chii)
+                return false;
+        if (ctx.RemainingDraws < 12)
+            return false;
+
+        bool found = false;
+        foreach (ScoredDiscard sd in postDiscards)
+        {
+            if (sd.Option.Shanten == bestShanten && after[sd.Option.Tile] == 1)
+            {
+                chosen = sd;
+                found = true;
+                break;
+            }
+        }
+
+        if (!found)
+            return false;
+
+        Span<int> hand = stackalloc int[Tiles.TypeCount];
+        after.CopyTo(hand);
+        hand[chosen.Option.Tile]--;
+
+        int toitoi = ToitoiShanten(hand, 4 - newMelds.Count);
+        if (toitoi > 1)
+            return false;
+
+        if (toitoi == 0 || ctx.Dealer)
+            return true;
+        if (DoraValueAfterCut(counts13, after, newMelds, chosen.Option.Tile, openCtx, excludeTerminalsAndHonors: false) >= 1)
+            return true;
+        for (int t = 27; t < Tiles.TypeCount; t++)
+            if (hand[t] == 2 && IsYakuhai(t, ctx))
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Toitoi distance of a concealed hand that still needs <paramref name="setsNeeded"/> triplets plus a pair:
+    /// <c>2·setsNeeded − 2·t − min(p, setsNeeded + 1 − t)</c> with t = triplets (capped at setsNeeded) and p = pairs.
+    /// 0 is toitoi tenpai, −1 a complete shape.
+    /// </summary>
+    public static int ToitoiShanten(ReadOnlySpan<int> hand, int setsNeeded)
+    {
+        int triplets = 0;
+        int pairs = 0;
+        for (int t = 0; t < Tiles.TypeCount && t < hand.Length; t++)
+        {
+            if (hand[t] >= 3)
+                triplets++;
+            else if (hand[t] == 2)
+                pairs++;
+        }
+
+        int tr = Math.Min(setsNeeded, triplets);
+        return 2 * setsNeeded - 2 * tr - Math.Min(pairs, setsNeeded + 1 - tr);
     }
 
     /// <summary>
@@ -413,7 +756,8 @@ public static class CallPolicy
         int dora,
         bool doubleYakuhai,
         bool allLastLead,
-        EvalContext ctx)
+        EvalContext ctx,
+        bool loose)
     {
         // Calling to tenpai (0-shanten):
         if (postShanten == 0)
@@ -437,8 +781,9 @@ public static class CallPolicy
                 return postSd.Option.UkeireCount >= 12 || ctx.RemainingDraws <= 28;
             }
 
+            // CallLoose: a 1-shanten yakuhai pon is always fast enough.
             if (callingYakuhai)
-                return postSd.Option.UkeireCount >= 8 || dora >= 1 || doubleYakuhai || ctx.Dealer || allLastLead || ctx.RemainingDraws <= 34;
+                return loose || postSd.Option.UkeireCount >= 8 || dora >= 1 || doubleYakuhai || ctx.Dealer || allLastLead || ctx.RemainingDraws <= 34;
 
             // Already open, moving 2->1 shanten: avoid stripping to 4 tiles (3rd meld) for tiny ukeire unless valuable.
             if (existingMelds >= 2 && postSd.Option.UkeireCount < 8 && dora == 0 && !doubleYakuhai)
@@ -455,7 +800,8 @@ public static class CallPolicy
             if (allLastLead || doubleYakuhai || dora >= 2)
                 return true;
             if (callingYakuhai)
-                return dora >= 1 || ctx.Dealer || (postSd.Option.UkeireCount >= 18 && ctx.RemainingDraws >= 28);
+                return dora >= 1 || ctx.Dealer || (postSd.Option.UkeireCount >= 18 && ctx.RemainingDraws >= 28)
+                       || (loose && ctx.RemainingDraws >= 30);
             // Already open (1 meld) advancing 3->2 via chi/pon: only if meaningful value or wide shape.
             return !wasClosed && (dora >= 1 || postSd.Option.UkeireCount >= 16);
         }
@@ -615,8 +961,10 @@ public static class CallPolicy
         List<ScoredDiscard> postDiscards,
         int targetShanten,
         EvalContext ctx,
+        EvalContext doraCtx,
         bool allLastLead,
         bool isPon,
+        bool loose,
         out int chosenCut,
         out long cutValue,
         out int survivingDora)
@@ -652,7 +1000,7 @@ public static class CallPolicy
             if (offPlan > targetShanten || (targetShanten == 0 && sd.Value <= 0))
                 continue;
 
-            int dora = DoraValueAfterCut(originalCounts13, after, melds, sd.Option.Tile, ctx, excludeTerminalsAndHonors: true);
+            int dora = DoraValueAfterCut(originalCounts13, after, melds, sd.Option.Tile, doraCtx, excludeTerminalsAndHonors: true);
 
             int minDora;
             if (targetShanten == 0)
@@ -669,6 +1017,10 @@ public static class CallPolicy
                     minDora = 1;
                 else
                     minDora = 2;
+
+                // CallLoose: 0 dora on any 4+ live tenpai.
+                if (loose && sd.LiveWinTiles >= 4)
+                    minDora = 0;
             }
             else if (targetShanten == 1)
             {
@@ -682,6 +1034,15 @@ public static class CallPolicy
                     minDora = 1;
                 else
                     minDora = 2;
+
+                // CallLoose: 0 dora on a wide (12+) 1-shanten from mid-game, else 1 dora on 8+ (never stricter than above).
+                if (loose)
+                {
+                    if (sd.Option.UkeireCount >= 12 && ctx.RemainingDraws <= 46)
+                        minDora = 0;
+                    else if (sd.Option.UkeireCount >= 8)
+                        minDora = Math.Min(minDora, 1);
+                }
             }
             else
             {
@@ -715,6 +1076,7 @@ public static class CallPolicy
         int targetShanten,
         int[] effectiveSeen,
         EvalContext ctx,
+        EvalContext doraCtx,
         bool allLastLead,
         out int chosenCut,
         out long cutValue,
@@ -750,7 +1112,7 @@ public static class CallPolicy
             if (bestPair < 0 || liveCopies <= 0)
                 continue;
 
-            int dora = DoraValueAfterCut(originalCounts13, after, newMelds, sd.Option.Tile, ctx, excludeTerminalsAndHonors: false);
+            int dora = DoraValueAfterCut(originalCounts13, after, newMelds, sd.Option.Tile, doraCtx, excludeTerminalsAndHonors: false);
 
             if (targetShanten == 0)
             {

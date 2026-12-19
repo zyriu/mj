@@ -31,6 +31,9 @@ public sealed record EvalContext
     /// <summary>All four players' current scores (index 0 = self, or any order containing OwnScore), if available.</summary>
     public IReadOnlyList<int>? AllScores { get; init; }
 
+    /// <summary>Seat winds (0-3) of the players in AllScores, index-aligned (index 0 = self). Null when unknown.</summary>
+    public IReadOnlyList<int>? AllSeatWinds { get; init; }
+
     /// <summary>Zero-based dealership index in the match (0..3 = East 1..4, 4..7 = South 1..4), or -1 if unknown.</summary>
     public int RoundNumber { get; init; } = -1;
 

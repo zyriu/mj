@@ -903,11 +903,14 @@ internal sealed class LiveBoard
 
         int ownScore = 25000;
         int[]? allScores = null;
+        int[]? allSeatWinds = null;
         int riichiCount = 0;
         if (board is not null && board.Panels.Count == 4)
         {
             bool allHaveScores = true;
+            bool allHaveWinds = true;
             var scores = new int[4];
+            var winds = new int[4];
             for (int i = 0; i < 4; i++)
             {
                 if (board.Panels[i].Riichi)
@@ -916,12 +919,17 @@ internal sealed class LiveBoard
                     scores[i] = sc;
                 else
                     allHaveScores = false;
+                winds[i] = EmjStrings.WindToIndex(board.Panels[i].Wind);
+                if (winds[i] < 0)
+                    allHaveWinds = false;
             }
 
             if (board.Panels[MjConstants.SelfIndex].Score is { } selfSc)
                 ownScore = selfSc;
             if (allHaveScores)
                 allScores = scores;
+            if (allHaveWinds)
+                allSeatWinds = winds;
         }
 
         return new EvalContext
@@ -937,6 +945,7 @@ internal sealed class LiveBoard
             MeldAka = snap.MeldAka,
             OwnScore = ownScore,
             AllScores = allScores,
+            AllSeatWinds = allSeatWinds,
             IsQuickMatch = rules.IsQuickMatch,
             RoundNumber = progress.DealershipIndex,
             Honba = progress.Honba,

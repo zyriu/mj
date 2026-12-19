@@ -362,3 +362,197 @@ Engine tests: 145 passed, 0 failed (was 115). Simulator tests: 48 passed, 0 fail
 
 ### Review fix (after the step)
 - MahjongXiv/Windows/MainWindow.cs: when the hand index is known the table line shows only the hand label (`East 3 · honba 1`) instead of repeating the round wind (`East · East 3 · honba 1`). With an unknown index it still shows `East · hand ?`. Display only; plugin build 0 warnings, 0 errors.
+
+## Step 04 — `PlacementModel`: from points to placement utility   (commits d8b3595..the commit adding this section, 2026-12-19)
+
+### What changed
+- MahjongXiv.Engine/PlacementKernel.cs: new one-hand outcome kernel (112 outcomes per dealer seat, lazily built; sampled 2..8-hand tables, K = 512, seeds `20260101 + n*4 + d0`); `Human` defaults as specified; public `TsumoPayment` split helper.
+- MahjongXiv.Engine/PlacementModel.cs: new `PlaceProbabilities` (terminal / exact one-hand / sampled), `Value`, `Place`, `RatingWeights` `[30, 10, -10, -30]`; no heap allocation per call.
+- MahjongXiv.Engine/PlacementEval.cs: new per-decision helper (`Create`, `Neutral`, `AfterHand`, `WinGain`, `DealInLoss`, `TsumoLoss`, `PointLoss`, `KeitenSwing`).
+- MahjongXiv.Engine/DiscardEvaluator.cs: `EvalContext.AllSeatWinds`.
+- MahjongXiv/Windows/LiveBoard.cs: `AllSeatWinds` from `board.Panels[i].Wind` via `EmjStrings.WindToIndex`; null if any is -1.
+- tools/MahjongXiv.Simulator/HandSimulator.cs: `EvalCtx` fills `AllSeatWinds` (self first, then ascending seat); `HandOutcome.TenpaiAtDraw`.
+- tools/MahjongXiv.Simulator/MatchSimulator.cs: optional `IHandObserver` (hand start: scores, dealer, dealerships left; hand end: outcome, dealer, honba).
+- tools/MahjongXiv.Simulator/PlacementTools.cs: `calibrate` and `placement-check` modes, `SimKernels.V4Quick` / `V4Full`, micro-benchmark.
+- tools/MahjongXiv.Simulator/Program.cs: the two new modes.
+- tests/MahjongXiv.Engine.Tests/PlacementModelTests.cs: 23 test cases (the 16 listed plus tsumo split, `with` copy determinism, extra hand counts, invalid-winds fallback).
+
+No decision code calls the model (`TurnPolicy`, `CallPolicy`, `DiscardEvaluator` unchanged apart from the new context field).
+
+### Flags
+| Flag | zq | zf | zc | Verdict | Default now |
+|---|---|---|---|---|---|
+| (none, no decision logic changed) | | | | | |
+
+### Fidelity check
+```
+Candidate vs 3x V4Baseline (quick-east): 200 matches x 4 seats, seed 42, 4424 hands, 44.7s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 16.8%  deal-in 8.4% (avg 4857)  riichi 20.5%  call 18.6%  draws 31.5%
+```
+
+### Kernels: `PlacementKernel.Human` vs simulator self-play (4x V4Baseline)
+| | Human (unchanged) | Sim quick | Sim full |
+|---|---|---|---|
+| DrawProbability | 0.15 | 0.312 | 0.305 |
+| TenpaiAtDrawProbability | 0.42 | 0.316 | 0.319 |
+| TsumoShare | 0.38 | 0.490 | 0.499 |
+| DealerWinWeight | 1.15 | 1.145 | 1.135 |
+| Levels 1300/2600/5200/8000/12000/16000 | .17/.26/.24/.22/.08/.03 | .162/.252/.212/.285/.080/.010 | .161/.249/.211/.296/.073/.011 |
+
+```
+### calibrate 2000 42
+calibrate (quick-east): 2000 matches, 11044 hands
+  draw 31.2%   tsumo share of wins 49.0%   dealer share of wins 27.6%   tenpai at draw 31.6%
+  non-dealer ron-equivalent levels:  <=1999 16.2%  2000-3899 25.2%  3900-6399 21.2%  6400-9999 28.5%  10000-13999 8.0%  14000+ 1.0%
+  counted: 7507 winning hands (7531 winners), 3397 exhaustive draws, 140 abortive draws (excluded from the draw share)
+  kernel: DrawProbability 0.312  TenpaiAtDrawProbability 0.316  TsumoShare 0.490  DealerWinWeight 1.145
+  level counts: [1220, 1896, 1595, 2143, 600, 77]
+### calibrate full 1000 42
+calibrate (hanchan): 1000 matches, 10861 hands
+  draw 30.5%   tsumo share of wins 49.9%   dealer share of wins 27.4%   tenpai at draw 31.9%
+  non-dealer ron-equivalent levels:  <=1999 16.1%  2000-3899 24.9%  3900-6399 21.1%  6400-9999 29.6%  10000-13999 7.3%  14000+ 1.1%
+  counted: 7447 winning hands (7470 winners), 3269 exhaustive draws, 145 abortive draws (excluded from the draw share)
+  kernel: DrawProbability 0.305  TenpaiAtDrawProbability 0.319  TsumoShare 0.499  DealerWinWeight 1.135
+  level counts: [1201, 1858, 1575, 2210, 543, 83]
+```
+`SimKernels` use the printed `kernel:` values and the exact level-count fractions.
+
+### Placement check (acceptance: ECE ≤ 0.04 for P(1st) and P(4th), log-loss < 1.386)
+Quick: ECE P(1st) 0.0255, P(4th) 0.0116, log-loss 1.1416 — pass. Full: ECE P(1st) 0.0197, P(4th) 0.0124, log-loss 1.1147 — pass.
+Micro-benchmark: `PlaceProbabilities(handsToPlay = 4)` 3.62 µs/call (quick kernel), 3.66 µs/call (full kernel); limit 10 µs.
+```
+### placement-check 2000 42
+placement-check (quick-east): 2000 matches, 44176 predictions (4 seats x every hand start), seed 42, 96.1s
+  P(1st) reliability:   bin         count   mean pred   observed
+                         [0.0,0.1)    13952      0.0366     0.0591
+                         [0.1,0.2)     7471      0.1515     0.1767
+                         [0.2,0.3)    13247      0.2455     0.2501
+                         [0.3,0.4)     2124      0.3450     0.3150
+                         [0.4,0.5)      985      0.4485     0.4020
+                         [0.5,0.6)      950      0.5484     0.4779
+                         [0.6,0.7)     1227      0.6505     0.5656
+                         [0.7,0.8)     1160      0.7509     0.6595
+                         [0.8,0.9)     1354      0.8506     0.7674
+                         [0.9,1.0]     1706      0.9571     0.9197
+  P(1st) ECE 0.0255
+  P(4th) reliability:   bin         count   mean pred   observed
+                         [0.0,0.1)    12855      0.0315     0.0368
+                         [0.1,0.2)     5809      0.1464     0.1708
+                         [0.2,0.3)    13932      0.2525     0.2558
+                         [0.3,0.4)     4158      0.3417     0.3343
+                         [0.4,0.5)     1889      0.4438     0.3960
+                         [0.5,0.6)     1247      0.5493     0.5196
+                         [0.6,0.7)     1375      0.6534     0.6371
+                         [0.7,0.8)     1099      0.7474     0.7207
+                         [0.8,0.9)     1096      0.8499     0.8239
+                         [0.9,1.0]      716      0.9438     0.9190
+  P(4th) ECE 0.0116
+  log-loss 1.1416   (ln 4 = 1.386)   predictions clamped at 1e-6: 13
+  benchmark: PlaceProbabilities(handsToPlay = 4) 3.62 us/call over 400000 calls (checksum 105130.3)
+### placement-check full 1000 42
+placement-check (hanchan): 1000 matches, 43444 predictions (4 seats x every hand start), seed 42, 96.1s
+  P(1st) reliability:   bin         count   mean pred   observed
+                         [0.0,0.1)    14724      0.0336     0.0479
+                         [0.1,0.2)     7404      0.1505     0.1690
+                         [0.2,0.3)    10288      0.2441     0.2518
+                         [0.3,0.4)     2751      0.3423     0.3431
+                         [0.4,0.5)     1636      0.4496     0.3979
+                         [0.5,0.6)     1384      0.5477     0.5108
+                         [0.6,0.7)     1264      0.6493     0.5854
+                         [0.7,0.8)     1086      0.7485     0.6750
+                         [0.8,0.9)     1133      0.8538     0.7749
+                         [0.9,1.0]     1774      0.9608     0.9363
+  P(1st) ECE 0.0197
+  P(4th) reliability:   bin         count   mean pred   observed
+                         [0.0,0.1)    14232      0.0289     0.0364
+                         [0.1,0.2)     5490      0.1523     0.1718
+                         [0.2,0.3)    11130      0.2521     0.2567
+                         [0.3,0.4)     4376      0.3426     0.3437
+                         [0.4,0.5)     2142      0.4449     0.4323
+                         [0.5,0.6)     1674      0.5484     0.5203
+                         [0.6,0.7)     1353      0.6502     0.5950
+                         [0.7,0.8)     1145      0.7482     0.6908
+                         [0.8,0.9)     1080      0.8522     0.8157
+                         [0.9,1.0]      822      0.9488     0.9307
+  P(4th) ECE 0.0124
+  log-loss 1.1147   (ln 4 = 1.386)   predictions clamped at 1e-6: 7
+  benchmark: PlaceProbabilities(handsToPlay = 4) 3.66 us/call over 400000 calls (checksum 105066.8)
+```
+
+### Cumulative (paste the simulator output lines)
+```
+### vsbase 2000 42
+Candidate vs 3x V4Baseline (quick-east): 2000 matches x 4 seats, seed 42, 44176 hands, 369.1s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 17.0%  deal-in 8.6% (avg 5049)  riichi 20.5%  call 19.1%  draws 30.8%
+### vsbase full 1000 42
+Candidate vs 3x V4Baseline (hanchan): 1000 matches x 4 seats, seed 42, 43444 hands, 369.0s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 0
+  win 17.2%  deal-in 8.6% (avg 5069)  riichi 20.7%  call 19.1%  draws 30.1%
+### lobby 1000 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 140.5s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 147.2s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+  paired (Candidate - V4Baseline): avg place +0.0000 ± 0.0000   z = +0.00
+### lobby full 500 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 132.6s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 133.8s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+  paired (Candidate - V4Baseline): avg place +0.0000 ± 0.0000   z = +0.00
+```
+
+self 300 42 speed: 102.4 hands/s (Step 3: 98.1)
+```
+### self 300 42
+self-play (quick-east): 300 matches, 1690 hands, seed 42, 16.5s (102.4 hands/s)
+  outcomes: 1121 wins (545 tsumo / 576 ron), 542 exhaustive draws (32.1%), 27 abortive draws (1.6%)
+  avg win: 6053 points, 3.23 han
+
+  seat  win%   deal%  avgDI  riichi%  call%  1st%   4th%   avgPlace  avgScore
+     0  16.4%   8.8%   5067    21.1%  18.1%  23.3%  26.0%      2.50     24977
+     1  16.6%   8.6%   4460    20.7%  18.8%  24.7%  22.0%      2.47     25710
+     2  16.3%   7.5%   4879    21.6%  17.9%  24.0%  24.7%      2.54     25043
+     3  17.2%   9.2%   5819    20.8%  19.2%  28.0%  27.3%      2.50     24269
+```
+
+### Tests
+Engine tests: 168 passed, 0 failed (was 145). Simulator and plugin build: 0 warnings, 0 errors.
+
+### Deviations and open questions
+- `PlacementKernel` is a record with private `Lazy<T>` fields; a private copy constructor gives a `with` copy its own lazily built tables (otherwise the copy would reuse the original's tables).
+- Public members added beyond the spec, needed by tests and the simulator: `PlacementKernel.OutcomeCount`, `OutcomeProbabilities(d)`, `OutcomeChanges(d)`, `SampleTable(n, d0)`, `SampleCount`, `MaxSampledHands`, `TsumoPayment(...)`.
+- `PlaceProbabilities` counts sample hits and divides by K once instead of adding 1/K per entry (same value, exact).
+- `PlacementEval` takes `AllScores[0]` as self (the `EvalContext` doc also allows "any order containing OwnScore"; both the simulator and the plugin put self first). `AllSeatWinds[0]` is not read; self's wind comes from `SeatWind`, and entries 1-3 are used only when they complete a permutation of 0-3 with it.
+- Test 16 checks `SelfIsDealer` at `RoundNumber = 2` and the dealer vs non-dealer `DealInLoss` difference in the last hand (`RoundNumber = 3`), since at `RoundNumber = 2` the match continues either way.
+- `calibrate`: the draw share is exhaustive draws / (exhaustive draws + winning hands); abortive draws (140 quick, 145 full) are excluded. Win values exclude honba and riichi sticks; a tsumo counts the total received; dealer wins are divided by 1.5 (rounded) before bucketing; the second winner of a double ron counts as a ron win. "Tenpai at draw" is the simulator's own test (shanten ≤ 0, so it includes yakuless and furiten tenpai). An extra line prints the raw level counts.
+- `placement-check`: predictions with p < 1e-6 for the actual place (exact one-hand enumeration can give 0) are clamped to 1e-6 for the log-loss (13 quick, 7 full); the count is printed.
+- The model is overconfident for the leader: in both formats P(1st) bins 0.5-0.9 observe 4-9 points less than predicted, and low bins observe a bit more. Likely causes are what the design leaves out (dealer repeats and honba extending the match, carried riichi sticks, the all-last early ending inside `PlaceProbabilities`). ECE still passes; `PlacementKernel.Human` and the model design were not changed.
+- The simulator plays a very different game from the `Human` kernel: about twice as many draws (31% vs 15%), more tsumo (49% vs 38%), fewer tenpai seats at a draw (32% vs 42%), and fewer 12,000+ hands.

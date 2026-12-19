@@ -1,6 +1,6 @@
 # Step 10 — Mortal benchmark in the simulator (MJAI bridge)
 
-Read `00-COMMON.md` first. Branch: `opt/step-10` from `opt/step-09`.
+Read `00-COMMON.md` first.
 
 This step is a **spike**: part of it depends on external software whose exact behaviour you must read from its documentation and source, not assume. It has explicit checkpoints where you stop and report instead of guessing.
 

@@ -1,6 +1,6 @@
 # Step 06 — 1-shanten push/fold on placement utility
 
-Read `00-COMMON.md` first. Branch: `opt/step-06` from `opt/step-05`.
+Read `00-COMMON.md` first.
 
 ## Goal
 

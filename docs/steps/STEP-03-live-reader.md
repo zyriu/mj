@@ -1,6 +1,6 @@
 # Step 03 — Live reader: hand number, honba, sticks, red-five discards
 
-Read `00-COMMON.md` first. Branch: `opt/step-03` from `opt/step-02`.
+Read `00-COMMON.md` first.
 
 ## Goal
 

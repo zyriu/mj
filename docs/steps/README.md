@@ -1,19 +1,19 @@
 # Implementation steps
 
-One agent session per step, strictly in order. Each step branches from the previous step's branch; Step 1 branches from `opt/plan`.
+One agent session per step, strictly in order. All work is committed directly on `main`; a step starts only when the previous step has its section in `RESULTS.md`.
 
-| # | File | Branch | Changes decisions? | Needs from you |
-|---|---|---|---|---|
-| 1 | `STEP-01-simulator-rules.md` | `opt/step-01` | no | — |
-| 2 | `STEP-02-baseline-and-harness.md` | `opt/step-02` | no | — |
-| 3 | `STEP-03-live-reader.md` | `opt/step-03` | live only | live check afterwards (`/mj round`) |
-| 4 | `STEP-04-placement-model.md` | `opt/step-04` | no | — |
-| 5 | `STEP-05-tenpai-utility.md` | `opt/step-05` | flag `PlacementEv` | — |
-| 6 | `STEP-06-one-shanten-push.md` | `opt/step-06` | flag `OneShantenPushEv` | — |
-| 7 | `STEP-07-calling.md` | `opt/step-07` | 5 flags + red-five fix | — |
-| 8 | `STEP-08-waits-and-open-speed.md` | `opt/step-08` | 2 flags | — |
-| 9 | `STEP-09-defense.md` | `opt/step-09` | 3 flags | — |
-| 10 | `STEP-10-mortal-benchmark.md` | `opt/step-10` | no | Mortal command + checkpoint (optional; Parts A–C run without it) |
+| # | File | Changes decisions? | Needs from you |
+|---|---|---|---|
+| 1 | `STEP-01-simulator-rules.md` | no | — |
+| 2 | `STEP-02-baseline-and-harness.md` | no | — |
+| 3 | `STEP-03-live-reader.md` | live only | live check afterwards (`/mj round`) |
+| 4 | `STEP-04-placement-model.md` | no | — |
+| 5 | `STEP-05-tenpai-utility.md` | flag `PlacementEv` | — |
+| 6 | `STEP-06-one-shanten-push.md` | flag `OneShantenPushEv` | — |
+| 7 | `STEP-07-calling.md` | 5 flags + red-five fix | — |
+| 8 | `STEP-08-waits-and-open-speed.md` | 2 flags | — |
+| 9 | `STEP-09-defense.md` | 3 flags | — |
+| 10 | `STEP-10-mortal-benchmark.md` | no | Mortal command + checkpoint (optional; Parts A–C run without it) |
 
 ## Prompt to give each agent
 

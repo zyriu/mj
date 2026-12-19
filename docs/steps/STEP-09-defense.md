@@ -1,6 +1,6 @@
 # Step 09 — Defense refinements
 
-Read `00-COMMON.md` first. Branch: `opt/step-09` from `opt/step-08`.
+Read `00-COMMON.md` first.
 
 ## Goal
 

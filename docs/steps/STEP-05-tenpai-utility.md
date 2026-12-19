@@ -1,6 +1,6 @@
 # Step 05 — Tenpai push/fold and riichi/dama on placement utility
 
-Read `00-COMMON.md` first (especially sections 5 and 6). Branch: `opt/step-05` from `opt/step-04`.
+Read `00-COMMON.md` first (especially sections 5 and 6).
 
 ## Goal
 

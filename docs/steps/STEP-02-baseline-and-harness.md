@@ -1,6 +1,6 @@
 # Step 02 — Frozen baseline, policy adapters, measurement harness
 
-Read `00-COMMON.md` first. Branch: `opt/step-02` from `opt/step-01`.
+Read `00-COMMON.md` first.
 
 ## Goal
 

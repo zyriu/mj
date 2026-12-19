@@ -1,6 +1,6 @@
 # Step 01 — Simulator rule fidelity
 
-Read `00-COMMON.md` first. Branch: `opt/step-01` from `opt/plan`.
+Read `00-COMMON.md` first.
 
 ## Goal
 

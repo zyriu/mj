@@ -48,9 +48,9 @@ Simulator runs take minutes. Run long ones in the background or with a long time
 
 ## 3. Git
 
-- Create a branch `opt/step-NN` from the previous step's branch (`opt/step-01` starts from `opt/plan`, which holds these docs). If the previous step's branch does not exist, stop and say so.
-- Commit your work on that branch with a clear message. Do not push. Do not touch `main`. Do not rewrite existing commits.
-- `docs/` is committed on `opt/plan`. If it is somehow untracked when you start, include it in your first commit.
+- Work directly on `main`. Do not create branches.
+- Before starting, check that `docs/steps/RESULTS.md` has a section for the previous step (Step 1 needs none) and that `git status` is clean. If either is not true, stop and say so.
+- Commit your work on `main` with clear messages; every commit message starts with `Step NN:`. Do not push. Do not rewrite or revert existing commits.
 - Never commit `bin/`, `obj/`, model weights, or anything over 1 MB.
 
 ## 4. Objective
@@ -106,11 +106,11 @@ Before you stop, all of these must be true:
 1. Unit tests pass with 0 failures.
 2. The simulator builds with 0 warnings and 0 errors.
 3. The plugin builds with 0 warnings and 0 errors.
-4. `git status` shows only intended changes, all committed on your branch.
+4. `git status` shows only intended changes, all committed on `main`.
 5. You appended a section to `docs/steps/RESULTS.md` using this template:
 
 ```markdown
-## Step NN — <title>   (branch opt/step-NN, commit <hash>, date)
+## Step NN — <title>   (commits <first hash>..<last hash>, date)
 
 ### What changed
 - <file>: <one line>

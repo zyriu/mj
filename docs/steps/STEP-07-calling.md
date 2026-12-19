@@ -1,6 +1,6 @@
 # Step 07 — Calling (pon / chi)
 
-Read `00-COMMON.md` first. Branch: `opt/step-07` from `opt/step-06`.
+Read `00-COMMON.md` first.
 
 ## Goal
 

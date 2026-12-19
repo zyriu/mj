@@ -1,6 +1,6 @@
 # Step 08 — Wait quality and open-hand acceptance
 
-Read `00-COMMON.md` first. Branch: `opt/step-08` from `opt/step-07`.
+Read `00-COMMON.md` first.
 
 ## Goal
 

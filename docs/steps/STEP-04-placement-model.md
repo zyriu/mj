@@ -1,6 +1,6 @@
 # Step 04 — `PlacementModel`: from points to placement utility
 
-Read `00-COMMON.md` first. Branch: `opt/step-04` from `opt/step-03`.
+Read `00-COMMON.md` first.
 
 ## Goal
 

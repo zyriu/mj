@@ -43,4 +43,4 @@ This plugin is strictly read-only — it never fires callbacks or hooks game fun
 - [ ] Right after declaring a concealed kan (ankan), run `/mj melds` and report the tile count shown for that meld group and the decoded tiles. Also note whether the log printed `Own turn tile count mismatch` on that turn, with its line.
 
 ## 8. Red-five discards
-- [ ] When an opponent discards a red five that you could call (pon/chi), note whether the advice mentions it. The tracker records it from this step on; the advice uses it only after Step 7.
+- [ ] When an opponent discards a red five that you could call (pon/chi), check that the call advice counts it as a dora (the hand value shown should include it).

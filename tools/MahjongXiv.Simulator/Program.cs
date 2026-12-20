@@ -105,8 +105,27 @@ switch (mode)
         SimPolicy[] opp = [shipped, shipped, shipped];
         SeatRotatedResult q = Harness.RunSeatRotated("gate zq: Candidate vs 3x Shipped", quickN, 42, candidate, opp, full: false);
         Harness.Print(q);
+        string gateLabel = optionTokens.Count > 0 ? string.Join(' ', optionTokens) : "(default options)";
+        if (prior)
+            gateLabel += " prior";
+        string invalid = scale != 1 ? $" [NOT A VALID GATE: scale={scale.ToString(CultureInfo.InvariantCulture)}]" : "";
+
+        // Early exits: stop as soon as no later run can change the verdict from REJECT.
+        if (!prior && q.Z <= -1)
+        {
+            Console.WriteLine($"GATE {gateLabel}: zq={Harness.Signed(q.Z, 2)} zf=skipped zc=skipped  => REJECT (early: zq <= -1){invalid}");
+            return 1;
+        }
+
         SeatRotatedResult f = Harness.RunSeatRotated("gate zf: Candidate vs 3x Shipped", fullN, 42, candidate, opp, full: true);
         Harness.Print(f);
+        if (Harness.Verdict(q.Z, f.Z, double.PositiveInfinity, prior) == GateVerdict.Reject)
+        {
+            Console.WriteLine(
+                $"GATE {gateLabel}: zq={Harness.Signed(q.Z, 2)} zf={Harness.Signed(f.Z, 2)} zc=skipped combined={Harness.Signed(Harness.Combined(q.Z, f.Z), 2)}  => REJECT (early: zq and zf already fail){invalid}");
+            return 1;
+        }
+
         SeatRotatedResult c = Harness.RunSeatRotated("gate zc: Candidate vs 3x Shipped", quickN, 7, candidate, opp, full: false);
         Harness.Print(c);
 

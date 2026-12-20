@@ -1141,3 +1141,8 @@ Engine tests: 210 passed, 0 failed, 1 skipped (was 187). Simulator tests: 48 pas
 - CallLoose: the split was done with a temporary `CallLooseParts` mask, removed after the two retunes (never committed). All four edits stay in the code behind `CallLoose`.
 - CallToitoi and CallPlacement were not retuned: both measured as no-ops (avg place within ±0.002 of 2.5), and their spec tests pin the thresholds a retune would loosen.
 - Gate wall times: the two CallLoose split gates ran in parallel.
+
+### Review (after Step 07)
+- Re-checked: engine tests 210 passed / 1 skipped, simulator tests 48 passed, plugin and simulator build clean, `vsbase 200 42 oneshantenpushev=off placementev=off callkeiten=off redfivedora=off` → `2.5000 ± 0.0000`, baseline folder untouched, plugin change is two extra arguments (read-only).
+- To shorten later steps: the gate now stops early when the verdict can only be REJECT (prints `zc=skipped`), and per-step cumulative `vsbase`/`lobby` runs are dropped from `00-COMMON.md`, Step 8 and Step 9; the reviewer runs them once after Step 9.
+- Open for the final review: `CallPlacement` test (c) is skipped (the `BaselineShift` term makes a 1,000-point win worth 0.59 to a safe 2nd); the flag is off, so nothing ships. Call rate is 19.4% against roughly 35% for humans, and every call-widening flag measured as neutral in self-play.

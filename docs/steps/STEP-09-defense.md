@@ -125,7 +125,7 @@ Gate (prior-based, since simulated opponents rarely sit on silent tenpai the way
 
 ## After all parts
 
-Cumulative runs. Additionally report from `vsbase 2000 42`, before the step and after: deal-in % and average deal-in size.
+No cumulative runs (see 00-COMMON §6). Report deal-in % and average deal-in size from the gate output lines of each flag (the `win … deal-in …` line of the `zq` run) next to the Step 7 value of 10.7% (avg 5129); do not run a separate `vsbase 2000 42` for it.
 
 ## Do not
 

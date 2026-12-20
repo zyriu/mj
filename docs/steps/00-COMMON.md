@@ -79,14 +79,11 @@ It runs three seat-rotated A/B runs of the candidate (flag on) against three cop
 - **ACCEPT (no regression)**, only for flags a step marks *prior-based*: run `gate <flag>=on prior`; passes when `(zq + zf)/√2 > −1` and `zc > −1`.
 - Anything else is **REJECT**.
 
-After finishing all flags of your step, run and record the cumulative numbers:
+The gate stops early when the verdict can no longer be anything but REJECT (after `zq` if `zq ≤ −1`, or after `zf` if `zq` and `zf` already fail). It then prints `zc=skipped` and `REJECT (early: …)`. That is a normal, valid REJECT: record the line as printed and do not re-run the gate to obtain the skipped numbers.
 
-```bash
-... MahjongXiv.Simulator.dll vsbase 2000 42
-... MahjongXiv.Simulator.dll vsbase full 1000 42
-... MahjongXiv.Simulator.dll lobby 1000 42
-... MahjongXiv.Simulator.dll lobby full 500 42
-```
+**Do not run cumulative `vsbase` / `lobby` runs.** Earlier steps ran four of them after every step; they are now run once by the reviewer after Step 9. If a step file still says "cumulative runs", skip them. The only end-of-step run is `self 300 42` (about 20 seconds), for the speed rule. In the `RESULTS.md` template, write `not run (reviewer runs them after Step 9)` under "Cumulative" and give the `self 300 42` line.
+
+Run gates one at a time, never two in parallel: parallel runs take longer in total.
 
 ## 7. Hard rules
 

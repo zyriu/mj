@@ -115,7 +115,7 @@ Normal acceptance. Permitted retunes: the 2.0 and 1.3 weights only.
 
 ## After both parts
 
-Cumulative runs, recorded as usual. Also record `self 300 42` speed; `WaitQuality` adds work inside the 1-shanten lookahead, so check the half-speed rule.
+No cumulative runs (see 00-COMMON §6). Record `self 300 42` speed; `WaitQuality` adds work inside the 1-shanten lookahead, so check the half-speed rule.
 
 ## Do not
 

@@ -350,8 +350,10 @@ public static class DiscardEvaluator
 
             int shapeRef = ShantenShapeReference(option.Shanten, opts.ShapeReference);
             long acceptance = runShape
-                ? ShapeAcceptance(hand13, melds.Count, option, seen, shapeRef)
-                : option.UkeireCount * (long)UkeireWeight;
+                ? ShapeAcceptance(hand13, melds.Count, option, seen, shapeRef, ctx, opts)
+                : opts.OpenCallability && !ctx.Closed
+                    ? (long)Math.Round(CallableUkeire(hand13, option, ctx, opts) * UkeireWeight)
+                    : option.UkeireCount * (long)UkeireWeight;
 
             long value = ProgressValue(hand13, melds, option.Tile, option.Shanten, acceptance, akaRemaining, seen, ctx, opts);
             int avgPts = 0;
@@ -759,20 +761,61 @@ public static class DiscardEvaluator
     /// follow-up acceptance, divided by the shanten-appropriate <paramref name="reference"/> so higher shantens
     /// do not drown out dora, red fives, and yakuhai pairs.
     /// </summary>
-    private static long ShapeAcceptance(ReadOnlySpan<int> hand13, int meldCount, in DiscardOption option, int[]? seen, int reference)
+    private static long ShapeAcceptance(
+        ReadOnlySpan<int> hand13, int meldCount, in DiscardOption option, int[]? seen, int reference, EvalContext ctx, EvalOptions opts)
     {
         Span<int> hand14 = stackalloc int[Tiles.TypeCount];
         long total = 0;
+        bool weighted = opts.OpenCallability && !ctx.Closed;
+        double weightedTotal = 0;
 
         foreach (AcceptTile accept in option.Accepts)
         {
             hand13.CopyTo(hand14);
             hand14[accept.Tile]++;
             int next = UkeireCalculator.BestFollowUpCount(hand14, meldCount, option.Shanten - 1, seen, accept.Tile);
-            total += accept.Remaining * (long)next;
+            if (weighted)
+                weightedTotal += accept.Remaining * CallabilityWeight(hand13, accept.Tile, ctx, opts) * next;
+            else
+                total += accept.Remaining * (long)next;
         }
 
-        return total * UkeireWeight / Math.Max(1, reference);
+        return weighted
+            ? (long)Math.Round(weightedTotal * UkeireWeight / Math.Max(1, reference))
+            : total * UkeireWeight / Math.Max(1, reference);
+    }
+
+    /// <summary>Weight for an accepted tile we can pon (we hold a pair) under <see cref="EvalOptions.OpenCallability"/>.</summary>
+    internal const double PonCallWeight = 2.0;
+
+    /// <summary>Weight for an accepted number tile we can chi (we hold two tiles forming a run with it).</summary>
+    internal const double ChiCallWeight = 1.3;
+
+    /// <summary>How much faster an accepted tile arrives when it can also be claimed from opponents' discards.</summary>
+    internal static double CallabilityWeight(ReadOnlySpan<int> hand13, int tile, EvalContext ctx, EvalOptions opts)
+    {
+        if (!opts.OpenCallability || ctx.Closed)
+            return 1.0;
+        if (hand13[tile] >= 2)
+            return PonCallWeight;
+        if (!Tiles.IsNumber(tile))
+            return 1.0;
+
+        int rank = Tiles.Rank(tile);
+        bool lo2 = rank >= 3 && hand13[tile - 2] > 0;
+        bool lo1 = rank >= 2 && hand13[tile - 1] > 0;
+        bool hi1 = rank <= 8 && hand13[tile + 1] > 0;
+        bool hi2 = rank <= 7 && hand13[tile + 2] > 0;
+        return (lo2 && lo1) || (lo1 && hi1) || (hi1 && hi2) ? ChiCallWeight : 1.0;
+    }
+
+    /// <summary>Σ over accepted tiles of live copies × <see cref="CallabilityWeight"/> (unrounded).</summary>
+    private static double CallableUkeire(ReadOnlySpan<int> hand13, in DiscardOption option, EvalContext ctx, EvalOptions opts)
+    {
+        double total = 0;
+        foreach (AcceptTile accept in option.Accepts)
+            total += accept.Remaining * CallabilityWeight(hand13, accept.Tile, ctx, opts);
+        return total;
     }
 
     /// <summary>Σ over accepted draws: live copies × best tenpai EV one follow-up discard reaches (tracking red fives & furiten).</summary>
@@ -789,6 +832,7 @@ public static class DiscardEvaluator
         EvalOptions opts)
     {
         Span<int> hand = stackalloc int[Tiles.TypeCount];
+        bool weighted = opts.OpenCallability && !ctx.Closed;
         int[]? seenAfter = seen is null ? null : (int[])seen.Clone();
         long total = 0;
         long weightedPts = 0;
@@ -827,7 +871,9 @@ public static class DiscardEvaluator
             if (seenAfter is not null)
                 seenAfter[accept.Tile]--;
 
-            total += accept.Remaining * best;
+            total += weighted
+                ? (long)Math.Round(accept.Remaining * CallabilityWeight(hand13, accept.Tile, ctx, opts) * best)
+                : accept.Remaining * best;
             if (bestAvg > 0)
             {
                 weightedPts += accept.Remaining * (long)bestAvg;

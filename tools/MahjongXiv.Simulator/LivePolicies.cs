@@ -44,6 +44,7 @@ internal static class LivePolicies
         PlacementEv = false,
         OneShantenPushEv = false,
         CallKeiten = false,
+        WaitQuality = false,
     };
 
     /// <summary>The live engine configured to play exactly like the frozen baseline.</summary>

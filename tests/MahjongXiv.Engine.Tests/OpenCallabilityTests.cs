@@ -8,8 +8,9 @@ public class OpenCallabilityTests
 {
     private static int I(string tile) => Tiles.Index(tile);
 
-    private static readonly EvalOptions On = EvalOptions.Default with { OpenCallability = true };
-    private static readonly EvalOptions Off = EvalOptions.Default with { OpenCallability = false };
+    // WaitQuality is pinned off so the 1-shanten lookahead tie in the pairs-vs-penchan test isolates this flag.
+    private static readonly EvalOptions On = EvalOptions.Default with { OpenCallability = true, WaitQuality = false };
+    private static readonly EvalOptions Off = EvalOptions.Default with { OpenCallability = false, WaitQuality = false };
 
     private static readonly EvalContext Open = new() { Closed = false, SeatWind = 1, RoundWind = 0, RemainingDraws = 40 };
     private static readonly EvalContext Closed = new() { Closed = true, SeatWind = 1, RoundWind = 0, RemainingDraws = 40 };

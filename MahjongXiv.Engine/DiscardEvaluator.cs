@@ -211,9 +211,10 @@ public sealed record EvalOptions
 
     /// <summary>
     /// At tenpai (not furiten), weight each winning tile's ron share by how readily opponents discard it
-    /// (<see cref="DiscardEvaluator.WaitRonFactor"/>) before computing the win probability. Prior-based.
+    /// (<see cref="DiscardEvaluator.WaitRonFactor"/>) before computing the win probability. Prior-based;
+    /// on by default since its Step 8 gate.
     /// </summary>
-    public bool WaitQuality { get; init; }
+    public bool WaitQuality { get; init; } = true;
 
     /// <summary>
     /// In an open hand above tenpai, count accepted tiles we could also pon (×2.0) or chi (×1.3) as arriving faster.

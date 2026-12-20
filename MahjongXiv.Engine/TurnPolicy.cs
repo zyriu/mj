@@ -16,6 +16,9 @@ public sealed record TurnInput
 
     public IReadOnlyList<int> OwnRiver { get; init; } = Array.Empty<int>();
 
+    /// <summary>The three opponents' discard rivers (any order). Used for multi-opponent safety; may be empty.</summary>
+    public IReadOnlyList<IReadOnlyList<int>> AllOpponentRivers { get; init; } = Array.Empty<IReadOnlyList<int>>();
+
     /// <summary>Whether riichi can legally be declared this turn (button offered / wall and points allow).</summary>
     public bool RiichiAvailable { get; init; } = true;
 
@@ -127,7 +130,7 @@ public static class TurnPolicy
             }
         }
 
-        int safestIdx = SelectBestFoldIndex(evaluated, input.Counts14);
+        int safestIdx = SelectBestFoldIndex(evaluated, input, input.Seen ?? input.Counts14);
         EvaluatedOption offensive = evaluated[offensiveIdx];
         EvaluatedOption safest = evaluated[safestIdx];
 
@@ -370,8 +373,11 @@ public static class TurnPolicy
     /// Pick the best folding discard: minimize ExpectedLoss first, then break ties on equal safety
     /// by preferring duplicate safe tiles (preserving multi-turn fold survival) and lower shanten (mawashi).
     /// </summary>
-    private static int SelectBestFoldIndex(EvaluatedOption[] evaluated, int[] counts14)
+    private static int SelectBestFoldIndex(EvaluatedOption[] evaluated, TurnInput input, int[] seen)
     {
+        int[] counts14 = input.Counts14;
+        IReadOnlyList<IReadOnlyList<int>> rivers = input.AllOpponentRivers;
+        bool commonSafe = input.Options.CommonSafe && rivers.Count > 0;
         int bestIdx = 0;
         for (int i = 1; i < evaluated.Length; i++)
         {
@@ -393,6 +399,19 @@ public static class TurnPolicy
                 if (a.Danger.Score < b.Danger.Score)
                     bestIdx = i;
                 continue;
+            }
+
+            // CommonSafe: among equally safe tiles, prefer one that is also safe against the undeclared opponents.
+            if (commonSafe)
+            {
+                int aUnsafe = UnsafeOpponentCount(a.Scored.Option.Tile, rivers, seen);
+                int bUnsafe = UnsafeOpponentCount(b.Scored.Option.Tile, rivers, seen);
+                if (aUnsafe != bUnsafe)
+                {
+                    if (aUnsafe < bUnsafe)
+                        bestIdx = i;
+                    continue;
+                }
             }
 
             // Tertiary (both genbutsu or virtually equal danger):
@@ -420,6 +439,23 @@ public static class TurnPolicy
         }
 
         return bestIdx;
+    }
+
+    /// <summary>Number of opponents against whom <paramref name="tile"/> has no evidence of safety.</summary>
+    private static int UnsafeOpponentCount(int tile, IReadOnlyList<IReadOnlyList<int>> rivers, int[] seen)
+    {
+        bool deadByCount = seen[tile] >= 4 || (Tiles.IsHonor(tile) && seen[tile] >= 3);
+        if (deadByCount)
+            return 0;
+
+        int unsafeCount = 0;
+        for (int i = 0; i < rivers.Count; i++)
+        {
+            if (!rivers[i].Contains(tile))
+                unsafeCount++;
+        }
+
+        return unsafeCount;
     }
 
     private static TurnDecision Fold(in EvaluatedOption safest, EvaluatedOption[] evaluated, string prefix = "fold vs riichi")

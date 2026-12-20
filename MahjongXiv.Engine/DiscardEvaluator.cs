@@ -150,6 +150,9 @@ public sealed record EvalOptions
         CallPlacement = false,
         WaitQuality = false,
         OpenCallability = false,
+        CommonSafe = false,
+        DangerRefine = false,
+        DamaAwareness = false,
     };
 
     /// <summary>
@@ -221,6 +224,24 @@ public sealed record EvalOptions
     /// Rejected by its Step 8 gate (and both retunes); kept off.
     /// </summary>
     public bool OpenCallability { get; init; }
+
+    /// <summary>
+    /// When folding, among equally safe tiles prefer the one that is also safe (in their river, or all copies
+    /// visible) against more of the other opponents, including those who have not declared anything.
+    /// </summary>
+    public bool CommonSafe { get; init; }
+
+    /// <summary>
+    /// Riichi danger-model refinements: one-chance for inner ranks 3–7 (×0.80) and extra loss (×1.25) for a
+    /// double wind discarded into the riichi player whose seat wind equals the round wind.
+    /// </summary>
+    public bool DangerRefine { get; init; }
+
+    /// <summary>
+    /// Late in an undeclared hand (≤ 20 draws) with a hopeless hand (best shanten ≥ 2), cut by generic danger
+    /// against all opponents instead of by value, so middle tiles and dora are not fed to silent tenpai. Prior-based.
+    /// </summary>
+    public bool DamaAwareness { get; init; }
 }
 
 /// <summary>

@@ -660,8 +660,23 @@ internal static class HandSimulator
             Context = EvalCtx(p, turn, dealer, roundWind, roundNumber, isQuickMatch, honba, pot, currentScores, deltas, wall),
             Threats = BuildThreats(players, turn, dealer, wall),
             OwnRiver = p.River,
+            AllOpponentRivers = OpponentRivers(players, turn),
             RiichiAvailable = riichiAvailable,
         };
+    }
+
+    /// <summary>The rivers of the three players other than <paramref name="self"/>.</summary>
+    private static IReadOnlyList<int>[] OpponentRivers(SimPlayer[] players, int self)
+    {
+        var rivers = new IReadOnlyList<int>[players.Length - 1];
+        int k = 0;
+        for (int s = 0; s < players.Length; s++)
+        {
+            if (s != self)
+                rivers[k++] = players[s].River;
+        }
+
+        return rivers;
     }
 
     /// <summary>Threats as seen from <paramref name="self"/>: every other seat in riichi, or with at least one open meld.</summary>

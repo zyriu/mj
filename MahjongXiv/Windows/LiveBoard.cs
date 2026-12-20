@@ -323,6 +323,9 @@ internal sealed class LiveBoard
                 Context = ctx,
                 Threats = Threats,
                 OwnRiver = board is not null ? seatDiscardHistory[MjConstants.SelfIndex] : Array.Empty<int>(),
+                AllOpponentRivers = board is not null
+                    ? [seatDiscardHistory[1], seatDiscardHistory[2], seatDiscardHistory[3]]
+                    : Array.Empty<IReadOnlyList<int>>(),
                 RiichiAvailable = !afterCall && (hasRiichiOption || (ctx.Closed && hasRiichiPoints && ctx.RemainingDraws >= 4)),
             });
 

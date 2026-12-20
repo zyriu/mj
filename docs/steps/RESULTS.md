@@ -1412,3 +1412,53 @@ Engine tests: 253 passed, 0 failed, 1 skipped (was 237 / 1 skipped). Simulator t
 - `GenericDanger` counts a tile as dora only from the dora indicators; a red five held in hand is not distinguishable in the count array.
 - Parts B and C source (and their tests) were written while the first CommonSafe gate ran. The simulator was not rebuilt until that gate finished, so the gate ran the Part A build.
 - The simulator exits with code 1 when a gate prints REJECT; that is not a crash.
+
+### Review (after Step 09): cumulative runs
+Engine: OneShantenPushEv, PlacementEv, CallKeiten, WaitQuality, DamaAwareness on. Runs were sequential.
+```
+### vsbase 2000 42
+Candidate vs 3x V4Baseline (quick-east): 2000 matches x 4 seats, seed 42, 44201 hands, 381.1s
+  avg place:     2.4428 ± 0.0083   z = +6.94
+  places:        1st 27.4%  2nd 25.2%  3rd 23.1%  4th 24.3%
+  rating/game:   +1.14   (= 20 x (2.5 - avg place))
+  score vs table: +327 ± 75
+  win 18.9%  deal-in 10.5% (avg 5240)  riichi 22.9%  call 19.4%  draws 28.5%
+### vsbase full 1000 42
+Candidate vs 3x V4Baseline (hanchan): 1000 matches x 4 seats, seed 42, 43269 hands, 362.4s
+  avg place:     2.4122 ± 0.0144   z = +6.08
+  places:        1st 28.8%  2nd 24.9%  3rd 22.6%  4th 23.7%
+  rating/game:   +1.76   (= 20 x (2.5 - avg place))
+  score vs table: +906 ± 180
+  win 19.2%  deal-in 10.6% (avg 5209)  riichi 23.4%  call 19.6%  draws 27.7%
+### lobby 1000 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22144 hands, 143.7s
+  avg place:     2.4177 ± 0.0142   z = +5.81
+  places:        1st 26.4%  2nd 26.9%  3rd 25.0%  4th 21.6%
+  rating/game:   +1.65   (= 20 x (2.5 - avg place))
+  score vs table: +304 ± 136
+  win 19.8%  deal-in 9.8% (avg 5399)  riichi 22.2%  call 19.1%  draws 21.0%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (quick-east): 1000 matches x 4 seats, seed 42, 22094 hands, 150.8s
+  avg place:     2.4705 ± 0.0142   z = +2.08
+  places:        1st 24.1%  2nd 26.7%  3rd 27.3%  4th 21.9%
+  rating/game:   +0.59   (= 20 x (2.5 - avg place))
+  score vs table: +89 ± 128
+  win 18.1%  deal-in 8.2% (avg 5201)  riichi 20.1%  call 18.6%  draws 22.7%
+  paired (Candidate - V4Baseline): avg place -0.0527 ± 0.0113   z = +4.66
+### lobby full 500 42
+Candidate vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21111 hands, 145.9s
+  avg place:     2.4080 ± 0.0223   z = +4.13
+  places:        1st 26.9%  2nd 26.4%  3rd 25.4%  4th 21.1%
+  rating/game:   +1.84   (= 20 x (2.5 - avg place))
+  score vs table: +505 ± 284
+  win 19.8%  deal-in 10.1% (avg 5343)  riichi 22.7%  call 19.0%  draws 19.7%
+V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4 seats, seed 42, 21156 hands, 145.3s
+  avg place:     2.4710 ± 0.0221   z = +1.31
+  places:        1st 23.9%  2nd 26.9%  3rd 27.4%  4th 21.8%
+  rating/game:   +0.58   (= 20 x (2.5 - avg place))
+  score vs table: +291 ± 287
+  win 18.3%  deal-in 8.2% (avg 5138)  riichi 20.2%  call 18.5%  draws 21.7%
+  paired (Candidate - V4Baseline): avg place -0.0630 ± 0.0204   z = +3.09
+```
+- Re-checked: engine tests 253 passed / 1 skipped, simulator tests 48 passed, plugin and simulator build clean, flags-off `vsbase 200 42` → `2.5000 ± 0.0000`, baseline folder untouched, plugin change is one read-only field. `self 300 42`: 99.6 hands/s.
+- `DamaAwareness` passed its prior gate at the exact boundary (one match differed in zf and one in zc, both slightly worse; z = −1.00 is what a single differing match gives). It is a near no-op in simulation and is on only because of the prior about human silent tenpai. Open for the final review.
+- Step 10 prompt: the `vsbase 200 42` reference is now recorded by the Step 10 agent before it changes code.

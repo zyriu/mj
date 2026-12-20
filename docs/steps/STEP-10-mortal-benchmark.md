@@ -62,7 +62,7 @@ internal interface ISimObserver
 
 To know which physical tile leaves the hand, `SimPlayer` must track physical ids, not just counts. Add a `List<int> TileIds` kept in sync with `Counts` (add on draw, remove on discard/meld). When a policy names a tile type to discard and the player holds several copies: discard the non-red copy first (as `RemoveForDiscard` does now), and prefer the just-drawn copy when it is of that type (so `tsumogiri` is true whenever it legitimately can be).
 
-When no observer is attached, behaviour and results must be bit-for-bit unchanged: `self 300 42` output identical to before this step (apart from timing), and `vsbase 200 42` unchanged from Step 9's recorded value at the same arguments.
+When no observer is attached, behaviour and results must be bit-for-bit unchanged: `self 300 42` output identical to before this step (apart from timing), and `vsbase 200 42` unchanged. Step 9 did not record that run, so run both commands yourself **before changing any code**, save the output, and compare against it afterwards.
 
 ## Part B — Serialisation and masking
 

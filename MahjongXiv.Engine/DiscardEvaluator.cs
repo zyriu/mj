@@ -148,6 +148,8 @@ public sealed record EvalOptions
         CallKeiten = false,
         CallThreatAware = false,
         CallPlacement = false,
+        WaitQuality = false,
+        OpenCallability = false,
     };
 
     /// <summary>
@@ -206,6 +208,17 @@ public sealed record EvalOptions
 
     /// <summary>Placement-aware calling: speed up a late-match lead and skip all-last calls whose win would not improve placement.</summary>
     public bool CallPlacement { get; init; }
+
+    /// <summary>
+    /// At tenpai (not furiten), weight each winning tile's ron share by how readily opponents discard it
+    /// (<see cref="DiscardEvaluator.WaitRonFactor"/>) before computing the win probability. Prior-based.
+    /// </summary>
+    public bool WaitQuality { get; init; }
+
+    /// <summary>
+    /// In an open hand above tenpai, count accepted tiles we could also pon (×2.0) or chi (×1.3) as arriving faster.
+    /// </summary>
+    public bool OpenCallability { get; init; }
 }
 
 /// <summary>
@@ -262,7 +275,7 @@ public static class DiscardEvaluator
                 hand13[option.Tile]--;
                 (int a5m, int a5p, int a5s) = AkaAfterDiscard(counts14, option.Tile, baseAka5m, baseAka5p, baseAka5s);
                 bool furiten = ownRiver is not null && TurnPolicy.IsHand13Furiten(hand13, melds.Count, ownRiver, extraRiverTile: option.Tile);
-                TenpaiSummary summary = AnalyzeTenpai(hand13, melds, option.Accepts, a5m + a5p + a5s + ctx.MeldAka, ctx, isFuriten: furiten);
+                TenpaiSummary summary = AnalyzeTenpai(hand13, melds, option.Accepts, a5m + a5p + a5s + ctx.MeldAka, ctx, isFuriten: furiten, ownRiver: ownRiver, opts: opts);
                 tenpaiCache[option.Tile] = summary;
 
                 if (summary.RiichiValue > 0)
@@ -323,7 +336,7 @@ public static class DiscardEvaluator
             {
                 TenpaiSummary summary = tenpaiCache.TryGetValue(option.Tile, out TenpaiSummary cached)
                     ? cached
-                    : AnalyzeTenpai(hand13, melds, option.Accepts, akaRemaining, ctx);
+                    : AnalyzeTenpai(hand13, melds, option.Accepts, akaRemaining, ctx, ownRiver: ownRiver, opts: opts);
                 ranked.Add(new ScoredDiscard(option, summary.RiichiValue, summary.AvgPoints, summary.LiveWinTiles, summary));
                 continue;
             }
@@ -345,7 +358,7 @@ public static class DiscardEvaluator
 
             if (runOneShantenEv)
             {
-                (long evTotal, int estAvgPts) = OneShantenValue(hand13, melds, option, seen, a5m, a5p, a5s, ctx, ownRiver);
+                (long evTotal, int estAvgPts) = OneShantenValue(hand13, melds, option, seen, a5m, a5p, a5s, ctx, ownRiver, opts);
                 value += evTotal;
                 avgPts = estAvgPts;
             }
@@ -406,9 +419,14 @@ public static class DiscardEvaluator
         int akaRemaining,
         EvalContext ctx,
         bool? assumeRiichi = null,
-        bool isFuriten = false)
+        bool isFuriten = false,
+        IReadOnlyList<int>? ownRiver = null,
+        EvalOptions? opts = null)
     {
         bool useRiichi = assumeRiichi ?? (ctx.Closed && ctx.CanRiichi);
+        bool waitQuality = opts?.WaitQuality == true && !isFuriten;
+        double effectiveLive = 0;
+        double damaEffectiveLive = 0;
         Span<int> hand14 = stackalloc int[Tiles.TypeCount];
         var waits = new List<WaitDetail>(accepts.Count);
 
@@ -498,12 +516,16 @@ public static class DiscardEvaluator
             {
                 riichiRawSum += accept.Remaining * (long)blendedPts;
                 liveWinTiles += accept.Remaining;
+                if (waitQuality)
+                    effectiveLive += accept.Remaining * (ronPts > 0 ? WaitWeight(accept.Tile, ownRiver, ctx) : 1.0);
             }
 
             if (hasDamaYaku && damaRonPts > 0)
             {
                 damaRawSum += accept.Remaining * (long)damaRonPts;
                 damaLiveWinTiles += accept.Remaining;
+                if (waitQuality)
+                    damaEffectiveLive += accept.Remaining * WaitWeight(accept.Tile, ownRiver, ctx);
             }
 
             if (damaTsumoPts > 0)
@@ -519,10 +541,14 @@ public static class DiscardEvaluator
 
         // Concave win-probability-weighted tenpai EV (so an 8-tile ryanmen is ~1.45x a 4-tile kanchan, not 2.0x).
         double riichiWinProb = liveWinTiles > 0
-            ? ConcaveWinProb(liveWinTiles, ctx.RemainingDraws, tsumoOnly: isFuriten, isRiichi: useRiichi && ctx.Closed)
+            ? (waitQuality
+                ? ConcaveWinProb(effectiveLive, ctx.RemainingDraws, tsumoOnly: false, isRiichi: useRiichi && ctx.Closed)
+                : ConcaveWinProb(liveWinTiles, ctx.RemainingDraws, tsumoOnly: isFuriten, isRiichi: useRiichi && ctx.Closed))
             : 0.0;
         double damaWinProb = damaLiveWinTiles > 0
-            ? ConcaveWinProb(damaLiveWinTiles, ctx.RemainingDraws, tsumoOnly: isFuriten, isRiichi: false)
+            ? (waitQuality
+                ? ConcaveWinProb(damaEffectiveLive, ctx.RemainingDraws, tsumoOnly: false, isRiichi: false)
+                : ConcaveWinProb(damaLiveWinTiles, ctx.RemainingDraws, tsumoOnly: isFuriten, isRiichi: false))
             : 0.0;
 
         long riichiValue = liveWinTiles > 0 ? Math.Max(1, (long)Math.Round(riichiWinProb * 100.0 * avgPoints)) : 0;
@@ -564,8 +590,70 @@ public static class DiscardEvaluator
         return (h0 * 55 + h1 * 35 + h2 * 10) / 100;
     }
 
+    /// <summary>Relative likelihood that opponents discard this winning tile (1.0 = average).</summary>
+    /// <remarks>
+    /// Guest-wind honors 1.30, table yakuhai (dragons, round wind) 1.15; terminals 1.20 (1.35 with the inward suji in
+    /// our river); 2/8 1.08 (1.18 with the 5); 3/7 1.00 (1.10 with the 6/4); 4/5/6 0.90 (1.00 with both suji partners).
+    /// Dora ×0.80. Our own seat wind counts as a guest wind unless it is also the round wind.
+    /// </remarks>
+    internal static double WaitRonFactor(int tile, IReadOnlyList<int>? ownRiver, IReadOnlyList<int>? doraIndicators, EvalContext ctx)
+    {
+        double factor;
+        if (Tiles.IsHonor(tile))
+        {
+            bool yakuhai = tile >= 31 || tile == 27 + ctx.RoundWind;
+            factor = yakuhai ? 1.15 : 1.30;
+        }
+        else
+        {
+            int rank = Tiles.Rank(tile);
+            int suitBase = tile - (rank - 1);
+            factor = rank switch
+            {
+                1 => InRiver(ownRiver, suitBase + 3) ? 1.35 : 1.20,
+                9 => InRiver(ownRiver, suitBase + 5) ? 1.35 : 1.20,
+                2 or 8 => InRiver(ownRiver, suitBase + 4) ? 1.18 : 1.08,
+                3 => InRiver(ownRiver, suitBase + 5) ? 1.10 : 1.00,
+                7 => InRiver(ownRiver, suitBase + 3) ? 1.10 : 1.00,
+                _ => (rank - 3 < 1 || InRiver(ownRiver, tile - 3)) && (rank + 3 > 9 || InRiver(ownRiver, tile + 3)) ? 1.00 : 0.90,
+            };
+        }
+
+        if (doraIndicators is not null)
+        {
+            foreach (int indicator in doraIndicators)
+            {
+                if (YakuCalculator.DoraFromIndicator(indicator) == tile)
+                {
+                    factor *= 0.80;
+                    break;
+                }
+            }
+        }
+
+        return factor;
+    }
+
+    /// <summary>Win weight of a tile under <see cref="EvalOptions.WaitQuality"/>: 42% self-draw + 58% ron × <see cref="WaitRonFactor"/>.</summary>
+    private static double WaitWeight(int tile, IReadOnlyList<int>? ownRiver, EvalContext ctx)
+        => 0.42 + 0.58 * WaitRonFactor(tile, ownRiver, ctx.DoraIndicators, ctx);
+
+    private static bool InRiver(IReadOnlyList<int>? river, int tile)
+    {
+        if (river is null)
+            return false;
+        for (int i = 0; i < river.Count; i++)
+            if (river[i] == tile)
+                return true;
+        return false;
+    }
+
     /// <summary>Concave probability of completing a tenpai wait before the hand ends.</summary>
     private static double ConcaveWinProb(int liveTiles, int remainingDraws, bool tsumoOnly, bool isRiichi)
+        => ConcaveWinProb((double)liveTiles, remainingDraws, tsumoOnly, isRiichi);
+
+    /// <summary>Concave win probability for a fractional (wait-quality weighted) live-tile count.</summary>
+    private static double ConcaveWinProb(double liveTiles, int remainingDraws, bool tsumoOnly, bool isRiichi)
     {
         if (liveTiles <= 0)
             return 0.0;
@@ -585,12 +673,15 @@ public static class DiscardEvaluator
         IReadOnlyList<AcceptTile> accepts,
         int akaRemaining,
         EvalContext ctx,
-        IReadOnlyList<int>? ownRiver)
+        IReadOnlyList<int>? ownRiver,
+        EvalOptions? opts = null)
     {
         if (accepts.Count == 0)
             return (0, 0);
 
         bool furiten = ownRiver is { Count: > 0 } && TurnPolicy.IsHand13Furiten(hand13, melds.Count, ownRiver);
+        bool waitQuality = opts?.WaitQuality == true && !furiten;
+        double effectiveLive = 0;
         Span<int> hand14 = stackalloc int[Tiles.TypeCount];
         long rawSum = 0;
         int liveTiles = 0;
@@ -615,6 +706,7 @@ public static class DiscardEvaluator
 
             WinResult? result = YakuCalculator.Evaluate(hand14, melds, winCtx);
             int pts;
+            bool ronScores = true;
             if (result is { HasYaku: true })
             {
                 if (useRiichi)
@@ -638,6 +730,7 @@ public static class DiscardEvaluator
                 if (tsumo is not { HasYaku: true })
                     continue;
                 pts = DomanScoring.Points(tsumo, ctx.Dealer, tsumo: true) * 35 / 100;
+                ronScores = false;
             }
             else
             {
@@ -646,13 +739,17 @@ public static class DiscardEvaluator
 
             rawSum += accept.Remaining * (long)pts;
             liveTiles += accept.Remaining;
+            if (waitQuality)
+                effectiveLive += accept.Remaining * (ronScores ? WaitWeight(accept.Tile, ownRiver, ctx) : 1.0);
         }
 
         if (liveTiles == 0)
             return (0, 0);
 
         int avgPts = (int)(rawSum / liveTiles);
-        double winProb = ConcaveWinProb(liveTiles, ctx.RemainingDraws, tsumoOnly: furiten, isRiichi: useRiichi);
+        double winProb = waitQuality
+            ? ConcaveWinProb(effectiveLive, ctx.RemainingDraws, tsumoOnly: false, isRiichi: useRiichi)
+            : ConcaveWinProb(liveTiles, ctx.RemainingDraws, tsumoOnly: furiten, isRiichi: useRiichi);
         long ev = Math.Max(1, (long)Math.Round(winProb * 100.0 * avgPts));
         return (ev, avgPts);
     }
@@ -688,7 +785,8 @@ public static class DiscardEvaluator
         int aka5p,
         int aka5s,
         EvalContext ctx,
-        IReadOnlyList<int>? ownRiver)
+        IReadOnlyList<int>? ownRiver,
+        EvalOptions opts)
     {
         Span<int> hand = stackalloc int[Tiles.TypeCount];
         int[]? seenAfter = seen is null ? null : (int[])seen.Clone();
@@ -716,7 +814,7 @@ public static class DiscardEvaluator
                 if (ShantenCalculator.Calculate(hand, melds.Count) == 0)
                 {
                     Acceptance waits = UkeireCalculator.Accept(hand, melds.Count, seenAfter);
-                    (long ev, int avg) = FastTenpaiValue(hand, melds, waits.Tiles, f5m + f5p + f5s + ctx.MeldAka, ctx, ownRiver);
+                    (long ev, int avg) = FastTenpaiValue(hand, melds, waits.Tiles, f5m + f5p + f5s + ctx.MeldAka, ctx, ownRiver, opts);
                     if (ev > best)
                     {
                         best = ev;

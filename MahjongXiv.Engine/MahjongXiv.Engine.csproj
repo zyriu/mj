@@ -8,4 +8,8 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="MahjongXiv.Engine.Tests" />
+  </ItemGroup>
+
 </Project>

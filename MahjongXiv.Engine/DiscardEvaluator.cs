@@ -787,10 +787,10 @@ public static class DiscardEvaluator
     }
 
     /// <summary>Weight for an accepted tile we can pon (we hold a pair) under <see cref="EvalOptions.OpenCallability"/>.</summary>
-    internal const double PonCallWeight = 1.5;
+    internal const double PonCallWeight = 2.0;
 
     /// <summary>Weight for an accepted number tile we can chi (we hold two tiles forming a run with it).</summary>
-    internal const double ChiCallWeight = 1.15;
+    internal const double ChiCallWeight = 1.0;
 
     /// <summary>How much faster an accepted tile arrives when it can also be claimed from opponents' discards.</summary>
     internal static double CallabilityWeight(ReadOnlySpan<int> hand13, int tile, EvalContext ctx, EvalOptions opts)

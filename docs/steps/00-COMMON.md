@@ -60,7 +60,7 @@ Rating changes linearly with placement: 1st `+30`, 2nd `+10`, 3rd `−10`, 4th `
 ## 5. How behaviour changes are introduced (Steps 5–9)
 
 1. Add a `bool` property to `EvalOptions` (in `DiscardEvaluator.cs`), **default `false`**, with a doc comment. Also add it to `EvalOptions.Legacy` as `false`.
-2. Implement the behaviour so that with the flag `false` the engine behaves exactly as before. Check this: `ab 200 42` (candidate with your new flags off against the current default engine) must print exactly `2.5000 ± 0.0000`. `vsbase 200 42` no longer prints 2.5000 by itself since Step 6 turned `OneShantenPushEv` on; it does only when every accepted flag is passed as `<flag>=off`.
+2. Implement the behaviour so that with the flag `false` the engine behaves exactly as before. Check this: `ab 200 42` (candidate with your new flags off against the current default engine) must print exactly `2.5000 ± 0.0000`. `vsbase 200 42` no longer prints 2.5000 by itself since Step 6 turned `OneShantenPushEv` on; it does only when every accepted flag is passed as `<flag>=off`, plus `redfivedora=off` since Step 7 (the called-red-five fix has no engine flag).
 3. Add unit tests that set the flag to `true`.
 4. Run the gate for that flag (Section 6).
 5. If the gate says ACCEPT, change the default to `true`, re-run the unit tests, and fix any old test that legitimately changes by setting the flag `false` in that test with a comment. Never delete or weaken an assertion to make it pass.
@@ -104,7 +104,7 @@ After finishing all flags of your step, run and record the cumulative numbers:
 Before you stop, all of these must be true:
 
 1. Unit tests pass with 0 failures in **both** test projects (`tests/MahjongXiv.Engine.Tests` and `tests/MahjongXiv.Simulator.Tests`). Run both; a clean build is not enough.
-   If your step turned a flag on by default, add `<Flag> = false` to `LivePolicies.BaselineEquivalentOptions` in `tools/MahjongXiv.Simulator/LivePolicies.cs`, otherwise the simulator test `VsBase_IdenticalEnginesPlaceExactlyHalfEveryMatch` fails. The fidelity check is then `vsbase 200 42` with every such flag passed as `<flag>=off`; it must print exactly `2.5000 ± 0.0000`.
+   If your step turned a flag on by default, add `<Flag> = false` to `LivePolicies.BaselineEquivalentOptions` in `tools/MahjongXiv.Simulator/LivePolicies.cs`, otherwise the simulator test `VsBase_IdenticalEnginesPlaceExactlyHalfEveryMatch` fails. The fidelity check is then `vsbase 200 42` with every such flag passed as `<flag>=off` and `redfivedora=off`; it must print exactly `2.5000 ± 0.0000`.
 2. The simulator builds with 0 warnings and 0 errors.
 3. The plugin builds with 0 warnings and 0 errors.
 4. `git status` shows only intended changes, all committed on `main`.

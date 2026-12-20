@@ -24,6 +24,7 @@ if (tokens.Count > 0 && tokens[0].Equals(mode, StringComparison.OrdinalIgnoreCas
 bool full = false;
 bool prior = false;
 double scale = 1;
+bool redFiveDora = true;
 var optionTokens = new List<string>();
 var numbers = new List<int>();
 foreach (string token in tokens)
@@ -37,6 +38,16 @@ foreach (string token in tokens)
         if (!double.TryParse(token["scale=".Length..], NumberStyles.Float, CultureInfo.InvariantCulture, out scale) || scale <= 0)
             return Fail($"bad scale '{token}'");
     }
+    else if (token.StartsWith("redfivedora=", StringComparison.OrdinalIgnoreCase))
+    {
+        // Simulator-only: redfivedora=off makes the candidate ignore a called red five (Step 7 Part A has no engine flag),
+        // so the fidelity check against the frozen baseline can still be exact.
+        string v = token["redfivedora=".Length..].ToLowerInvariant();
+        if (v is not ("on" or "off"))
+            return Fail($"bad value '{token}' (on/off)");
+        redFiveDora = v == "on";
+        optionTokens.Add(token);
+    }
     else if (token.Contains('='))
         optionTokens.Add(token);
     else if (int.TryParse(token, out int n))
@@ -48,7 +59,7 @@ foreach (string token in tokens)
 EvalOptions options;
 try
 {
-    options = Policies.ParseOptions(optionTokens);
+    options = Policies.ParseOptions(optionTokens.Where(static t => !t.StartsWith("redfivedora=", StringComparison.OrdinalIgnoreCase)));
 }
 catch (ArgumentException ex)
 {
@@ -57,7 +68,7 @@ catch (ArgumentException ex)
 
 int matches = numbers.Count > 0 ? numbers[0] : 100;
 int seed = numbers.Count > 1 ? numbers[1] : 42;
-SimPolicy candidate = Policies.Candidate(options);
+SimPolicy candidate = Policies.Candidate(options, redFiveDora);
 SimPolicy shipped = LivePolicies.Shipped;
 SimPolicy v4 = BaselinePolicies.V4Baseline;
 SimPolicy[] lobbyOpponents = [BaselinePolicies.FastCaller, BaselinePolicies.AggroRiichi, BaselinePolicies.Legacy];

@@ -198,8 +198,8 @@ public sealed record EvalOptions
     /// <summary>Looser speed thresholds for yakuhai calls and kuitan dora requirements.</summary>
     public bool CallLoose { get; init; }
 
-    /// <summary>Call for tenpai near the exhaustive draw (keiten), even without a yaku and against a riichi when a safe cut exists.</summary>
-    public bool CallKeiten { get; init; }
+    /// <summary>Call for tenpai near the exhaustive draw (keiten), even without a yaku and against a riichi when a safe cut exists. On by default since its Step 7 gate.</summary>
+    public bool CallKeiten { get; init; } = true;
 
     /// <summary>Allow high-value tenpai calls with a genbutsu cut into a riichi, and decline calls whose follow-up cut is dangerous against a hard open threat.</summary>
     public bool CallThreatAware { get; init; }

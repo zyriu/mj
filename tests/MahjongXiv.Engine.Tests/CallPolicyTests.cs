@@ -164,9 +164,12 @@ public class CallPolicyTests
         seen[Tiles.Index("2m")] = 4;
         seen[Tiles.Index("5m")] = 4;
         var ctx = new EvalContext { RemainingDraws = 6 };
+        // CallKeiten (Step 7) takes this pon at 6 draws left: a dead-wait tenpai still collects the tenpai payment.
+        // This test is about the yakuhai route, so it pins the flag off.
+        var extras = new CallExtras { Options = EvalOptions.Default with { CallKeiten = false } };
 
         Assert.False(CallPolicy.ShouldPon(
-            Tiles.ParseCounts("22558m345p567s55z"), null, Tiles.Index("5z"), ctx, opponentRiichi: false, seen));
+            Tiles.ParseCounts("22558m345p567s55z"), null, Tiles.Index("5z"), ctx, opponentRiichi: false, seen, extras));
     }
 
     [Fact]

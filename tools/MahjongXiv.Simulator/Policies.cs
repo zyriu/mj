@@ -58,7 +58,10 @@ internal sealed record SimPolicy(
 internal static class Policies
 {
     /// <summary>Build the candidate: the live engine with <paramref name="options"/>.</summary>
-    public static SimPolicy Candidate(EvalOptions options) => LivePolicies.Create("Candidate", options);
+    /// <param name="options">Engine options.</param>
+    /// <param name="calledRedFiveIsDora">False to hide a called red five from the engine (fidelity checks only).</param>
+    public static SimPolicy Candidate(EvalOptions options, bool calledRedFiveIsDora = true)
+        => LivePolicies.Create("Candidate", options, calledRedFiveIsDora);
 
     /// <summary>Public settable bool/int properties of <see cref="EvalOptions"/>, keyed case-insensitively.</summary>
     public static IReadOnlyDictionary<string, PropertyInfo> OptionProperties { get; } =

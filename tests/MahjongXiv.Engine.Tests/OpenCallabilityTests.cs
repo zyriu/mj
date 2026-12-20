@@ -33,19 +33,19 @@ public class OpenCallabilityTests
     public void Weight_FlagOff_IsOne() => Assert.Equal(1.0, W("55p", "5p", Open, Off));
 
     [Fact]
-    public void Weight_OpenWithPair_IsTwo()
+    public void Weight_OpenWithPair_IsPonWeight()
     {
-        Assert.Equal(2.0, W("55p", "5p", Open));
-        Assert.Equal(2.0, W("11z", "1z", Open));
+        Assert.Equal(DiscardEvaluator.PonCallWeight, W("55p", "5p", Open));
+        Assert.Equal(DiscardEvaluator.PonCallWeight, W("11z", "1z", Open));
     }
 
     [Fact]
     public void Weight_OpenRunShapes_AreChiWeight()
     {
-        Assert.Equal(1.3, W("45m", "3m", Open));
-        Assert.Equal(1.3, W("45m", "6m", Open));
-        Assert.Equal(1.3, W("13m", "2m", Open)); // kanchan
-        Assert.Equal(1.3, W("12s", "3s", Open)); // penchan
+        Assert.Equal(DiscardEvaluator.ChiCallWeight, W("45m", "3m", Open));
+        Assert.Equal(DiscardEvaluator.ChiCallWeight, W("45m", "6m", Open));
+        Assert.Equal(DiscardEvaluator.ChiCallWeight, W("13m", "2m", Open)); // kanchan
+        Assert.Equal(DiscardEvaluator.ChiCallWeight, W("12s", "3s", Open)); // penchan
     }
 
     [Fact]
@@ -54,7 +54,7 @@ public class OpenCallabilityTests
         Assert.Equal(1.0, W("89m", "1p", Open));
         Assert.Equal(1.0, W("12p", "9m", Open));
         Assert.Equal(1.0, W("89p", "7s", Open)); // 7s is another suit; 89p only connects to 7p
-        Assert.Equal(1.3, W("89p", "7p", Open));
+        Assert.Equal(DiscardEvaluator.ChiCallWeight, W("89p", "7p", Open));
     }
 
     [Fact]

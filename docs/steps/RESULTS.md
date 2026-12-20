@@ -1254,3 +1254,161 @@ Engine tests: 237 passed, 0 failed, 1 skipped (was 210 / 1 skipped). Simulator t
 - The OpenCallability code was written (flag off, no gate) while the WaitQuality gate was running; it was gated only after WaitQuality was accepted.
 - OpenCallability retunes: retune 1 halved both distances from 1.0; retune 2 kept pon at 2.0 and dropped chi to 1.0. All three rejected, so the constants are back at the spec values (2.0 / 1.3) with the flag off.
 - The simulator exits with code 1 when a gate prints REJECT; that is not a crash.
+
+## Step 09 — Defense refinements   (commits 8daab30..the commit adding this section, 2026-12-20)
+
+### What changed
+- MahjongXiv.Engine/TurnPolicy.cs: `TurnInput.AllOpponentRivers`; `SelectBestFoldIndex` takes `TurnInput` and `seen`, with the `CommonSafe` tie-break after the primary/secondary rules; new `UnsafeOpponentCount`; `DamaAwareness` late defensive cut (`LateDefensiveCutIndex`, `GenericDanger`, `DamaAwarenessMaxDraws` = 12) on the no-threat path; `DangerRefine` passed to both `Assess` calls (including `ThreatCostU`).
+- MahjongXiv.Engine/DiscardEvaluator.cs: `EvalOptions.CommonSafe` (false), `DangerRefine` (false), `DamaAwareness` (default now **true**); all three `false` in `Legacy`.
+- MahjongXiv.Engine/DangerCalculator.cs: `Assess(…, bool refine = false)` threaded to `AssessRiichiNumber` (inner one-chance for ranks 3–7, ×0.80) and `AssessRiichiHonor` (double wind ×1.25 loss, tag " (double wind)").
+- MahjongXiv.Engine/CallPolicy.cs: the three `Assess` calls pass `extras.Options.DangerRefine`.
+- tools/MahjongXiv.Simulator/HandSimulator.cs: `BuildInput` fills `AllOpponentRivers` with the other three players' rivers.
+- tools/MahjongXiv.Simulator/LivePolicies.cs: `DamaAwareness = false` added to `BaselineEquivalentOptions`.
+- MahjongXiv/Windows/LiveBoard.cs: `AllOpponentRivers = seatDiscardHistory[1..3]` (empty when there is no board).
+- tests/MahjongXiv.Engine.Tests/CommonSafeTests.cs (4), DangerRefineTests.cs (8), DamaAwarenessTests.cs (4).
+
+Plumbing check (all new flags off): `ab 200 42` → `avg place:     2.5000 ± 0.0000   z = +0.00`.
+
+### Flags
+| Flag | zq | zf | zc | Verdict | Default now |
+|---|---|---|---|---|---|
+| CommonSafe (spec placement) | −0.89 | −1.34 | skipped | REJECT (early: zq and zf already fail) | false |
+| CommonSafe retune 1 (last tie-break, after the duplicate-safe-tile rule) | −0.66 | −1.67 | skipped | REJECT (early: zq and zf already fail) | false |
+| DangerRefine (spec: inner one-chance 0.80, double wind 1.25) | +0.95 | −0.76 | skipped | REJECT (early: zq and zf already fail) | false |
+| DangerRefine retune 1 (inner one-chance 0.72) | +0.62 | −0.44 | skipped | REJECT (early: zq and zf already fail) | false |
+| DamaAwareness (spec: ≤ 20 draws, prior-based) | −2.52 | +0.73 | skipped | REJECT (early: zq and zf already fail) | — |
+| DamaAwareness retune 1 (≤ 12 draws, prior-based) | +0.00 | −1.00 | −1.00 | ACCEPT (no regression) (combined −0.71) | **true** |
+
+Deal-in from the `zq` run of each gate (Step 7 reference: 10.7%, avg 5129):
+
+| Gate | deal-in | avg |
+|---|---|---|
+| CommonSafe | 10.8% | 5151 |
+| CommonSafe retune 1 | 10.9% | 5141 |
+| DangerRefine | 10.9% | 5136 |
+| DangerRefine retune 1 | 10.9% | 5137 |
+| DamaAwareness | 10.9% | 5140 |
+| DamaAwareness retune 1 | 10.9% | 5146 |
+
+```
+== gate commonsafe=on
+candidate: commonsafe=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44227 hands, 404.1s
+  avg place:     2.5021 ± 0.0024   z = -0.89
+  places:        1st 25.0%  2nd 25.1%  3rd 24.8%  4th 25.2%
+  rating/game:   -0.04   (= 20 x (2.5 - avg place))
+  score vs table: +2 ± 19
+  win 19.1%  deal-in 10.8% (avg 5151)  riichi 22.4%  call 19.3%  draws 22.8%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42813 hands, 375.6s
+  avg place:     2.5055 ± 0.0041   z = -1.34
+  places:        1st 24.9%  2nd 24.9%  3rd 24.9%  4th 25.3%
+  rating/game:   -0.11   (= 20 x (2.5 - avg place))
+  score vs table: -10 ± 48
+  win 19.2%  deal-in 10.8% (avg 5216)  riichi 22.9%  call 19.2%  draws 22.0%
+GATE commonsafe=on: zq=-0.89 zf=-1.34 zc=skipped combined=-1.58  => REJECT (early: zq and zf already fail)
+== gate commonsafe=on (retune 1: last tie-break)
+candidate: commonsafe=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44237 hands, 366.9s
+  avg place:     2.5014 ± 0.0021   z = -0.66
+  places:        1st 25.0%  2nd 25.0%  3rd 24.9%  4th 25.1%
+  rating/game:   -0.03   (= 20 x (2.5 - avg place))
+  score vs table: +7 ± 16
+  win 19.1%  deal-in 10.9% (avg 5141)  riichi 22.4%  call 19.3%  draws 22.8%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42811 hands, 350.1s
+  avg place:     2.5060 ± 0.0036   z = -1.67
+  places:        1st 24.9%  2nd 25.0%  3rd 24.8%  4th 25.3%
+  rating/game:   -0.12   (= 20 x (2.5 - avg place))
+  score vs table: -5 ± 41
+  win 19.3%  deal-in 10.8% (avg 5209)  riichi 22.9%  call 19.2%  draws 22.0%
+GATE commonsafe=on: zq=-0.66 zf=-1.67 zc=skipped combined=-1.65  => REJECT (early: zq and zf already fail)
+== gate dangerrefine=on
+candidate: dangerrefine=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44224 hands, 385.5s
+  avg place:     2.4985 ± 0.0016   z = +0.95
+  places:        1st 25.0%  2nd 25.1%  3rd 24.9%  4th 25.0%
+  rating/game:   +0.03   (= 20 x (2.5 - avg place))
+  score vs table: +19 ± 14
+  win 19.1%  deal-in 10.9% (avg 5136)  riichi 22.5%  call 19.3%  draws 22.7%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42864 hands, 385.1s
+  avg place:     2.5023 ± 0.0029   z = -0.76
+  places:        1st 25.0%  2nd 24.9%  3rd 24.9%  4th 25.1%
+  rating/game:   -0.05   (= 20 x (2.5 - avg place))
+  score vs table: -49 ± 31
+  win 19.2%  deal-in 10.8% (avg 5203)  riichi 23.0%  call 19.3%  draws 22.0%
+GATE dangerrefine=on: zq=+0.95 zf=-0.76 zc=skipped combined=+0.13  => REJECT (early: zq and zf already fail)
+== gate dangerrefine=on (retune 1: inner one-chance 0.72)
+candidate: dangerrefine=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44228 hands, 388.2s
+  avg place:     2.4989 ± 0.0018   z = +0.62
+  places:        1st 25.0%  2nd 25.1%  3rd 24.9%  4th 25.0%
+  rating/game:   +0.02   (= 20 x (2.5 - avg place))
+  score vs table: +9 ± 16
+  win 19.1%  deal-in 10.9% (avg 5137)  riichi 22.5%  call 19.3%  draws 22.7%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42887 hands, 387.3s
+  avg place:     2.5015 ± 0.0034   z = -0.44
+  places:        1st 25.0%  2nd 24.9%  3rd 25.0%  4th 25.1%
+  rating/game:   -0.03   (= 20 x (2.5 - avg place))
+  score vs table: -44 ± 41
+  win 19.3%  deal-in 10.8% (avg 5206)  riichi 23.0%  call 19.3%  draws 22.0%
+GATE dangerrefine=on: zq=+0.62 zf=-0.44 zc=skipped combined=+0.12  => REJECT (early: zq and zf already fail)
+== gate damaawareness=on prior
+candidate: damaawareness=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44203 hands, 408.9s
+  avg place:     2.5024 ± 0.0009   z = -2.52
+  places:        1st 24.9%  2nd 25.1%  3rd 25.0%  4th 25.1%
+  rating/game:   -0.05   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 7
+  win 19.1%  deal-in 10.9% (avg 5140)  riichi 22.5%  call 19.3%  draws 22.7%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42832 hands, 358.7s
+  avg place:     2.4992 ± 0.0010   z = +0.73
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.02   (= 20 x (2.5 - avg place))
+  score vs table: +2 ± 10
+  win 19.2%  deal-in 10.8% (avg 5191)  riichi 23.0%  call 19.3%  draws 22.0%
+GATE damaawareness=on prior: zq=-2.52 zf=+0.73 zc=skipped combined=-1.27  => REJECT (early: zq and zf already fail)
+== gate damaawareness=on prior (retune 1: 12 draws)
+candidate: damaawareness=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44217 hands, 369.7s
+  avg place:     2.5000 ± 0.0000   z = +0.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: +0 ± 1
+  win 19.1%  deal-in 10.9% (avg 5146)  riichi 22.5%  call 19.3%  draws 22.6%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42857 hands, 355.1s
+  avg place:     2.5005 ± 0.0005   z = -1.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   -0.01   (= 20 x (2.5 - avg place))
+  score vs table: -6 ± 5
+  win 19.3%  deal-in 10.8% (avg 5198)  riichi 23.0%  call 19.3%  draws 22.0%
+gate zc: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 7, 44009 hands, 362.5s
+  avg place:     2.5002 ± 0.0003   z = -1.00
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.00   (= 20 x (2.5 - avg place))
+  score vs table: -3 ± 3
+  win 19.3%  deal-in 11.0% (avg 4987)  riichi 22.6%  call 19.9%  draws 21.9%
+GATE damaawareness=on prior: zq=+0.00 zf=-1.00 zc=-1.00 combined=-0.71  => ACCEPT (no regression)
+```
+
+After DamaAwareness went on (end of step): `vsbase 200 42 oneshantenpushev=off placementev=off callkeiten=off waitquality=off damaawareness=off redfivedora=off` → `avg place:     2.5000 ± 0.0000   z = +0.00`; `ab 200 42` → `avg place:     2.5000 ± 0.0000   z = +0.00`.
+
+### Cumulative (paste the simulator output lines)
+vsbase quick: not run (reviewer runs them after Step 9)
+vsbase full: not run (reviewer runs them after Step 9)
+lobby quick: not run (reviewer runs them after Step 9)
+lobby full: not run (reviewer runs them after Step 9)
+self 300 42 speed: 99.0 hands/s (Step 8: 126.8)
+```
+self-play (quick-east): 300 matches, 1685 hands, seed 42, 17.0s (99.0 hands/s)
+```
+
+### Tests
+Engine tests: 253 passed, 0 failed, 1 skipped (was 237 / 1 skipped). Simulator tests: 48 passed, 0 failed. Simulator and plugin build: 0 warnings, 0 errors.
+
+### Deviations and open questions
+- DamaAwareness was accepted with its retuned window (≤ 12 draws left, spec 20); the constant stays at 12. Its tests use 10 draws left for the "late" case (spec: 16, which is now outside the window); the 30-draws case is unchanged.
+- The DamaAwareness ACCEPT is at the boundary: `zf` and `zc` both print `−1.00` against the rule `zc > −1`. The verdict is the simulator's own, computed on unrounded z values. The effect is tiny either way (score vs table within ±6), so the 12-draw rule rarely changes a discard in self-play.
+- The spec-window DamaAwareness gate did not stop after `zq = −2.52`: the gate's "zq ≤ −1" early exit applies only to non-prior gates. It stopped after `zf`, as printed.
+- CommonSafe and DangerRefine used one retune each, not two: both retunes moved in the same direction as the first run and stayed well inside noise. Their code is back at the spec version (CommonSafe before the tertiary block, inner one-chance 0.80), with the flags off.
+- `GenericDanger` counts a tile as dora only from the dora indicators; a red five held in hand is not distinguishable in the count array.
+- Parts B and C source (and their tests) were written while the first CommonSafe gate ran. The simulator was not rebuilt until that gate finished, so the gate ran the Part A build.
+- The simulator exits with code 1 when a gate prints REJECT; that is not a crash.

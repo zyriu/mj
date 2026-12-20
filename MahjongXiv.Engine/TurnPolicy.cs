@@ -477,6 +477,19 @@ public static class TurnPolicy
                 continue;
             }
 
+            // CommonSafe: among equally safe tiles, prefer one that is also safe against the undeclared opponents.
+            if (commonSafe)
+            {
+                int aUnsafe = UnsafeOpponentCount(a.Scored.Option.Tile, rivers, seen);
+                int bUnsafe = UnsafeOpponentCount(b.Scored.Option.Tile, rivers, seen);
+                if (aUnsafe != bUnsafe)
+                {
+                    if (aUnsafe < bUnsafe)
+                        bestIdx = i;
+                    continue;
+                }
+            }
+
             // Tertiary (both genbutsu or virtually equal danger):
             // 1) If folding with genbutsu, prefer keeping 1-shanten / tenpai (mawashidachi) if one keeps it and the other breaks it.
             // 2) Otherwise prefer cutting from a duplicate safe tile (pair/triplet) so we retain safe copies for future turns.
@@ -497,16 +510,6 @@ public static class TurnPolicy
                     if (aCopies >= 2) bestIdx = i;
                     continue;
                 }
-            }
-
-            // CommonSafe (retune 1: last tie-break): prefer the tile that is also safe against the undeclared opponents.
-            if (commonSafe)
-            {
-                int aUnsafe = UnsafeOpponentCount(a.Scored.Option.Tile, rivers, seen);
-                int bUnsafe = UnsafeOpponentCount(b.Scored.Option.Tile, rivers, seen);
-                if (aUnsafe < bUnsafe)
-                    bestIdx = i;
-                continue;
             }
             // Otherwise preserve `evaluated` order (higher offensive value first).
         }

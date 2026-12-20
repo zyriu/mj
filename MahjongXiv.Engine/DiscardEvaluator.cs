@@ -228,6 +228,7 @@ public sealed record EvalOptions
     /// <summary>
     /// When folding, among equally safe tiles prefer the one that is also safe (in their river, or all copies
     /// visible) against more of the other opponents, including those who have not declared anything.
+    /// Rejected by its Step 9 gate (and one retune); kept off.
     /// </summary>
     public bool CommonSafe { get; init; }
 

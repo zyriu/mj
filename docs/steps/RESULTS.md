@@ -1462,3 +1462,6 @@ V4Baseline vs Lobby (FastCaller, AggroRiichi, Legacy) (hanchan): 500 matches x 4
 - Re-checked: engine tests 253 passed / 1 skipped, simulator tests 48 passed, plugin and simulator build clean, flags-off `vsbase 200 42` → `2.5000 ± 0.0000`, baseline folder untouched, plugin change is one read-only field. `self 300 42`: 99.6 hands/s.
 - `DamaAwareness` passed its prior gate at the exact boundary (one match differed in zf and one in zc, both slightly worse; z = −1.00 is what a single differing match gives). It is a near no-op in simulation and is on only because of the prior about human silent tenpai. Open for the final review.
 - Step 10 prompt: the `vsbase 200 42` reference is now recorded by the Step 10 agent before it changes code.
+
+## Step 10 — Mortal benchmark: skipped
+Skipped by the user (2026-12-20): not worth the effort for this project. No MJAI bridge was built; Step 11 (Mortal live) is dropped with it.

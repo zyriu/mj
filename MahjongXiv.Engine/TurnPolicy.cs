@@ -115,7 +115,7 @@ public static class TurnPolicy
     }
 
     /// <summary>Draws left at or below which <see cref="EvalOptions.DamaAwareness"/> applies.</summary>
-    private const int DamaAwarenessMaxDraws = 20;
+    private const int DamaAwarenessMaxDraws = 12; // retune 1 (spec: 20)
 
     /// <summary>
     /// <see cref="EvalOptions.DamaAwareness"/>: late, undeclared, with a hopeless hand (best shanten ≥ 2),

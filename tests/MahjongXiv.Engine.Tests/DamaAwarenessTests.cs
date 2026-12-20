@@ -8,6 +8,9 @@ public class DamaAwarenessTests
 {
     private static int I(string tile) => Tiles.Index(tile);
 
+    // Retune 1 narrowed the window to 12 draws (spec: 20, test hand at 16).
+    private const int LateDraws = 10;
+
     // 3-shanten: 123m + 68m + 23s + 11z pair, floating 5p, 9s, 2z, 3z, 4z. By value the guest wind 2z goes first.
     private const string ThreeShanten = "12368m5p239s11234z";
 
@@ -29,7 +32,7 @@ public class DamaAwarenessTests
     [Fact]
     public void LateHopelessHand_CutsTheTileSafeAgainstMostOpponents()
     {
-        TurnDecision dec = Decide(ThreeShanten, remainingDraws: 16, damaAwareness: true);
+        TurnDecision dec = Decide(ThreeShanten, remainingDraws: LateDraws, damaAwareness: true);
         Assert.Equal(I("9s"), dec.Discard);
         Assert.Equal("late defensive cut", dec.Reason);
         Assert.False(dec.IsFold);
@@ -48,8 +51,8 @@ public class DamaAwarenessTests
     [Fact]
     public void OneShanten_NormalValueDiscard()
     {
-        TurnDecision dec = Decide(OneShanten, remainingDraws: 16, damaAwareness: true);
-        TurnDecision off = Decide(OneShanten, remainingDraws: 16, damaAwareness: false);
+        TurnDecision dec = Decide(OneShanten, remainingDraws: LateDraws, damaAwareness: true);
+        TurnDecision off = Decide(OneShanten, remainingDraws: LateDraws, damaAwareness: false);
         Assert.Equal(off.Discard, dec.Discard);
         Assert.Equal(off.Reason, dec.Reason);
         Assert.NotEqual("late defensive cut", dec.Reason);
@@ -58,7 +61,7 @@ public class DamaAwarenessTests
     [Fact]
     public void FlagOff_NormalValueDiscard()
     {
-        TurnDecision dec = Decide(ThreeShanten, remainingDraws: 16, damaAwareness: false);
+        TurnDecision dec = Decide(ThreeShanten, remainingDraws: LateDraws, damaAwareness: false);
         Assert.Equal(I("2z"), dec.Discard);
         Assert.Equal("best value", dec.Reason);
     }

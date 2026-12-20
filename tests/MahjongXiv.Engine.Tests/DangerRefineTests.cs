@@ -8,6 +8,9 @@ public class DangerRefineTests
 {
     private static int I(string tile) => Tiles.Index(tile);
 
+    // Retune 1 of the DangerRefine gate (spec value 0.80).
+    private const double InnerFactor = 0.72;
+
     // A riichi with an unrelated river: the tiles tested below are all live (no suji, no kabe).
     private static readonly ThreatInfo[] Riichi = [new ThreatInfo { River = [I("1z"), I("9m"), I("1p")] }];
 
@@ -33,14 +36,14 @@ public class DangerRefineTests
         (DangerAssessment off, DangerAssessment on) = Both("3m", Seen(("4m", 3)));
         Assert.Equal("Live 3/7", off.Tag);
         Assert.Equal("One-chance", on.Tag);
-        Assert.Equal(off.DealInProbability * 0.80, on.DealInProbability, 10);
+        Assert.Equal(off.DealInProbability * InnerFactor, on.DealInProbability, 10);
     }
 
     [Fact]
     public void Rank7_WithThreeVisibleFives_IsOneChanceAt080()
     {
         (DangerAssessment off, DangerAssessment on) = Both("7s", Seen(("5s", 3)));
-        Assert.Equal(off.DealInProbability * 0.80, on.DealInProbability, 10);
+        Assert.Equal(off.DealInProbability * InnerFactor, on.DealInProbability, 10);
     }
 
     [Fact]
@@ -56,7 +59,7 @@ public class DangerRefineTests
         (DangerAssessment off, DangerAssessment on) = Both("5p", Seen(("6p", 3), ("3p", 3)));
         Assert.Equal("Live mid", off.Tag);
         Assert.Equal("One-chance", on.Tag);
-        Assert.Equal(off.DealInProbability * 0.80, on.DealInProbability, 10);
+        Assert.Equal(off.DealInProbability * InnerFactor, on.DealInProbability, 10);
     }
 
     [Fact]

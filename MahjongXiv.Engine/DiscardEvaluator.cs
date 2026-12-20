@@ -240,10 +240,11 @@ public sealed record EvalOptions
     public bool DangerRefine { get; init; }
 
     /// <summary>
-    /// Late in an undeclared hand (≤ 20 draws) with a hopeless hand (best shanten ≥ 2), cut by generic danger
-    /// against all opponents instead of by value, so middle tiles and dora are not fed to silent tenpai. Prior-based.
+    /// Late in an undeclared hand (≤ 12 draws; spec 20, narrowed by its gate retune) with a hopeless hand
+    /// (best shanten ≥ 2), cut by generic danger against all opponents instead of by value, so middle tiles and
+    /// dora are not fed to silent tenpai. Prior-based; on by default since its Step 9 gate.
     /// </summary>
-    public bool DamaAwareness { get; init; }
+    public bool DamaAwareness { get; init; } = true;
 }
 
 /// <summary>

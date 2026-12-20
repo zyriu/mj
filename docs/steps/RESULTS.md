@@ -1146,3 +1146,111 @@ Engine tests: 210 passed, 0 failed, 1 skipped (was 187). Simulator tests: 48 pas
 - Re-checked: engine tests 210 passed / 1 skipped, simulator tests 48 passed, plugin and simulator build clean, `vsbase 200 42 oneshantenpushev=off placementev=off callkeiten=off redfivedora=off` → `2.5000 ± 0.0000`, baseline folder untouched, plugin change is two extra arguments (read-only).
 - To shorten later steps: the gate now stops early when the verdict can only be REJECT (prints `zc=skipped`), and per-step cumulative `vsbase`/`lobby` runs are dropped from `00-COMMON.md`, Step 8 and Step 9; the reviewer runs them once after Step 9.
 - Open for the final review: `CallPlacement` test (c) is skipped (the `BaselineShift` term makes a 1,000-point win worth 0.59 to a safe 2nd); the flag is off, so nothing ships. Call rate is 19.4% against roughly 35% for humans, and every call-widening flag measured as neutral in self-play.
+
+## Step 08 — Wait quality and open-hand acceptance   (commits 6f8c625..the commit adding this section, 2026-12-20)
+
+### What changed
+- MahjongXiv.Engine/DiscardEvaluator.cs: `EvalOptions.WaitQuality` (default now `true`) and `OpenCallability` (default `false`), both `false` in `Legacy`. New `WaitRonFactor` (internal), `WaitWeight`, `ConcaveWinProb(double, …)` overload (the `int` version calls it); `AnalyzeTenpai` gained optional `ownRiver` / `opts`; `FastTenpaiValue` and `OneShantenValue` take `opts`. New `CallabilityWeight` (internal) with `PonCallWeight` 2.0 / `ChiCallWeight` 1.3, applied in `ShapeAcceptance`, the non-lookahead acceptance fallback (`CallableUkeire`), and `OneShantenValue`.
+- MahjongXiv.Engine/MahjongXiv.Engine.csproj: `InternalsVisibleTo MahjongXiv.Engine.Tests` (for the factor/weight tests).
+- tools/MahjongXiv.Simulator/LivePolicies.cs: `WaitQuality = false` added to `BaselineEquivalentOptions`.
+- tests/MahjongXiv.Engine.Tests/WaitQualityTests.cs: 18 tests (factor table, guest-wind tanki vs middle wait, suji trap, furiten, reported integers).
+- tests/MahjongXiv.Engine.Tests/OpenCallabilityTests.cs: 9 tests (weight function incl. suit boundaries, pairs vs penchan in an open hand, closed hand identical, tenpai identical).
+
+Plumbing check (both flags off): `ab 200 42` → `avg place:     2.5000 ± 0.0000   z = +0.00`.
+
+### Flags
+| Flag | zq | zf | zc | Verdict | Default now |
+|---|---|---|---|---|---|
+| WaitQuality (spec, prior-based) | +1.66 | +1.22 | +0.35 | ACCEPT (no regression) (combined +2.03) | **true** |
+| OpenCallability (spec: pon 2.0, chi 1.3) | −0.75 | +0.41 | skipped | REJECT (early: zq and zf already fail) | false |
+| OpenCallability retune 1 (pon 1.5, chi 1.15) | −1.03 | skipped | skipped | REJECT (early: zq <= −1) | false |
+| OpenCallability retune 2 (pon 2.0, chi 1.0) | +0.23 | +0.96 | skipped | REJECT (early: zq and zf already fail) | false |
+
+OpenCallability was gated against the default with WaitQuality on.
+
+```
+== gate waitquality=on prior
+candidate: waitquality=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44069 hands, 374.3s
+  avg place:     2.4926 ± 0.0044   z = +1.66
+  places:        1st 25.4%  2nd 24.9%  3rd 24.9%  4th 24.9%
+  rating/game:   +0.15   (= 20 x (2.5 - avg place))
+  score vs table: +86 ± 42
+  win 19.2%  deal-in 10.7% (avg 5145)  riichi 22.6%  call 19.3%  draws 22.9%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42642 hands, 357.5s
+  avg place:     2.4905 ± 0.0078   z = +1.22
+  places:        1st 25.2%  2nd 24.9%  3rd 25.3%  4th 24.5%
+  rating/game:   +0.19   (= 20 x (2.5 - avg place))
+  score vs table: +147 ± 95
+  win 19.4%  deal-in 10.8% (avg 5225)  riichi 23.1%  call 19.3%  draws 22.0%
+gate zc: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 7, 44056 hands, 352.1s
+  avg place:     2.4985 ± 0.0043   z = +0.35
+  places:        1st 25.0%  2nd 24.8%  3rd 25.5%  4th 24.7%
+  rating/game:   +0.03   (= 20 x (2.5 - avg place))
+  score vs table: +16 ± 38
+  win 19.3%  deal-in 11.0% (avg 4968)  riichi 22.6%  call 19.8%  draws 22.2%
+GATE waitquality=on prior: zq=+1.66 zf=+1.22 zc=+0.35 combined=+2.03  => ACCEPT (no regression)
+== gate opencallability=on (spec)
+candidate: opencallability=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44248 hands, 323.9s
+  avg place:     2.5016 ± 0.0022   z = -0.75
+  places:        1st 25.0%  2nd 24.9%  3rd 25.0%  4th 25.1%
+  rating/game:   -0.03   (= 20 x (2.5 - avg place))
+  score vs table: -14 ± 20
+  win 19.1%  deal-in 10.9% (avg 5139)  riichi 22.5%  call 19.3%  draws 22.6%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42937 hands, 307.1s
+  avg place:     2.4983 ± 0.0043   z = +0.41
+  places:        1st 25.1%  2nd 25.0%  3rd 25.0%  4th 24.9%
+  rating/game:   +0.03   (= 20 x (2.5 - avg place))
+  score vs table: -9 ± 51
+  win 19.2%  deal-in 10.8% (avg 5173)  riichi 23.0%  call 19.3%  draws 22.1%
+GATE opencallability=on: zq=-0.75 zf=+0.41 zc=skipped combined=-0.24  => REJECT (early: zq and zf already fail)
+== gate opencallability=on (retune 1: pon 1.5, chi 1.15)
+candidate: opencallability=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44234 hands, 316.4s
+  avg place:     2.5017 ± 0.0017   z = -1.03
+  places:        1st 24.9%  2nd 25.0%  3rd 25.0%  4th 25.1%
+  rating/game:   -0.03   (= 20 x (2.5 - avg place))
+  score vs table: -14 ± 16
+  win 19.1%  deal-in 10.9% (avg 5143)  riichi 22.4%  call 19.3%  draws 22.6%
+GATE opencallability=on: zq=-1.03 zf=skipped zc=skipped  => REJECT (early: zq <= -1)
+== gate opencallability=on (retune 2: pon 2.0, chi 1.0)
+candidate: opencallability=on
+gate zq: Candidate vs 3x Shipped (quick-east): 2000 matches x 4 seats, seed 42, 44229 hands, 317.8s
+  avg place:     2.4995 ± 0.0022   z = +0.23
+  places:        1st 25.0%  2nd 25.0%  3rd 25.0%  4th 25.0%
+  rating/game:   +0.01   (= 20 x (2.5 - avg place))
+  score vs table: +2 ± 20
+  win 19.1%  deal-in 10.9% (avg 5136)  riichi 22.4%  call 19.3%  draws 22.6%
+gate zf: Candidate vs 3x Shipped (hanchan): 1000 matches x 4 seats, seed 42, 42936 hands, 308.2s
+  avg place:     2.4960 ± 0.0042   z = +0.96
+  places:        1st 24.9%  2nd 25.2%  3rd 25.2%  4th 24.6%
+  rating/game:   +0.08   (= 20 x (2.5 - avg place))
+  score vs table: -14 ± 49
+  win 19.2%  deal-in 10.8% (avg 5183)  riichi 23.0%  call 19.3%  draws 22.0%
+GATE opencallability=on: zq=+0.23 zf=+0.96 zc=skipped combined=+0.84  => REJECT (early: zq and zf already fail)
+```
+
+After WaitQuality went on (and at the end of the step): engine tests 237 passed / 1 skipped, simulator tests 48 passed, `vsbase 200 42 oneshantenpushev=off placementev=off callkeiten=off waitquality=off redfivedora=off` → `avg place:     2.5000 ± 0.0000   z = +0.00`; `ab 200 42` → `avg place:     2.5000 ± 0.0000   z = +0.00`.
+
+### Cumulative (paste the simulator output lines)
+vsbase quick: not run (reviewer runs them after Step 9)
+vsbase full: not run (reviewer runs them after Step 9)
+lobby quick: not run (reviewer runs them after Step 9)
+lobby full: not run (reviewer runs them after Step 9)
+self 300 42 speed: 126.8 hands/s (Step 7: 105.5)
+```
+self-play (quick-east): 300 matches, 1685 hands, seed 42, 13.3s (126.8 hands/s)
+```
+
+### Tests
+Engine tests: 237 passed, 0 failed, 1 skipped (was 210 / 1 skipped). Simulator tests: 48 passed, 0 failed. Simulator and plugin build: 0 warnings, 0 errors.
+
+### Deviations and open questions
+- `CallabilityWeight` is `internal`, not `private`, so the weight-function tests can call it; the engine now has `InternalsVisibleTo` for its test project (needed for `WaitRonFactor` too).
+- WaitQuality applies the factor only to waits whose ron scores. A wait that scores by self-draw only (closed dama without a ron yaku, or a riichi wait whose ron result has no yaku) keeps weight 1.0, by the same logic as "furiten: the factor does not apply".
+- Test A.3.2: with the flag off the guest-wind tanki and the 5s wait tie exactly (same value), and the test asserts that tie. `seen` arrays include our own hand (that is how `UkeireCalculator` reads them).
+- Test B.3.2: with the flag off the pairs-keeping and penchan-keeping cuts tie exactly; asserted as a tie. Cutting 4s/6s also keeps both pairs, so the test accepts any of 1m/2m/4s/6s at the top. The OpenCallability tests pin `WaitQuality = false` so the tie is not disturbed by the accepted flag.
+- The OpenCallability code was written (flag off, no gate) while the WaitQuality gate was running; it was gated only after WaitQuality was accepted.
+- OpenCallability retunes: retune 1 halved both distances from 1.0; retune 2 kept pon at 2.0 and dropped chi to 1.0. All three rejected, so the constants are back at the spec values (2.0 / 1.3) with the flag off.
+- The simulator exits with code 1 when a gate prints REJECT; that is not a crash.

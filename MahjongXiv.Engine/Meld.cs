@@ -23,6 +23,39 @@ public readonly record struct Meld(MeldKind Kind, IReadOnlyList<int> Tiles, bool
         => TryClassify(tiles, faceDownCount: 0, out meld);
 
     /// <summary>
+    /// Undo a UI read that reports every tile of a meld slot three times (seen live: a pon read as nine
+    /// tiles, a chi as 9p 9p 9p 8p 8p 8p 7p 7p 7p). When the slot holds six or more tiles and every tile
+    /// type occurs a multiple of three times, keeps one of each three in first-seen order.
+    /// </summary>
+    /// <returns>The factor removed: 3 when the list was collapsed, otherwise 1.</returns>
+    public static int CollapseTripledRead(List<int> tiles)
+    {
+        if (tiles is null || tiles.Count < 6 || tiles.Count % 3 != 0)
+            return 1;
+
+        var counts = new Dictionary<int, int>();
+        foreach (int t in tiles)
+            counts[t] = counts.GetValueOrDefault(t) + 1;
+        foreach (int c in counts.Values)
+            if (c % 3 != 0)
+                return 1;
+
+        var occurrence = new Dictionary<int, int>();
+        var kept = new List<int>(tiles.Count / 3);
+        foreach (int t in tiles)
+        {
+            int n = occurrence.GetValueOrDefault(t);
+            if (n % 3 == 0)
+                kept.Add(t);
+            occurrence[t] = n + 1;
+        }
+
+        tiles.Clear();
+        tiles.AddRange(kept);
+        return 3;
+    }
+
+    /// <summary>
     /// Classify a meld container whose face-up tiles are in <paramref name="tiles"/> alongside
     /// <paramref name="faceDownCount"/> face-down tiles (e.g. a concealed ankan showing 2 face-up
     /// and 2 face-down tiles).

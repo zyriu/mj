@@ -706,12 +706,20 @@ internal sealed class LiveBoard
             handHadDiscards = true;
         }
 
-        if (!handStartPending || Phase == BoardPhase.BetweenHands || board.Panels.Count <= MjConstants.SelfIndex)
+        if (Phase == BoardPhase.BetweenHands || board.Panels.Count <= MjConstants.SelfIndex)
             return;
 
         int selfWind = EmjStrings.WindToIndex(board.Panels[MjConstants.SelfIndex].Wind);
         if (selfWind is < 0 or > 3)
             return;
+
+        if (!handStartPending)
+        {
+            // The wind read at the hand's first state can be stale; re-interpret the start if it changes.
+            if (progress.ObserveSelfWind(selfWind))
+                MjLog.Info($"Hand start re-read with seat wind {EmjStrings.WindName(selfWind)}: {DescribeProgress()}");
+            return;
+        }
 
         if (EmjBoardReader.TryReadRoundInfo(out int labelWind, out int kyoku))
         {

@@ -329,6 +329,8 @@ internal static unsafe class EmjBoardReader
                 CollectTilesWithAka(addon->GetNodeById(id), oppSlotTiles, ref slotAka, depth: 0);
                 if (oppSlotTiles.Count == 0)
                     continue;
+                if (Meld.CollapseTripledRead(oppSlotTiles) == 3)
+                    slotAka /= 3;
 
                 if (oppSlotTiles.Count == 2 && oppSlotTiles[0] == oppSlotTiles[1])
                 {
@@ -584,6 +586,8 @@ internal static unsafe class EmjBoardReader
             tiles.Clear();
             int slotAka = 0;
             CollectTilesWithAka(container, tiles, ref slotAka, depth: 0);
+            if (Meld.CollapseTripledRead(tiles) == 3)
+                slotAka /= 3;
 
             bool classified = Meld.TryClassify(tiles, out Meld meld)
                 || (tiles.Count == 2 && tiles[0] == tiles[1] && Meld.TryClassify(tiles, faceDownCount: 2, out meld));

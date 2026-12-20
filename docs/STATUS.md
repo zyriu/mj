@@ -60,6 +60,15 @@ Still unverified from before: river ↔ panel pairing (`/mj state`), opponent me
 
 Worth logging: place, rating before and rating after for about 20 ranked matches. That settles D (40 or 50) and gives a real average placement to compare with the simulation.
 
+## First live test (2026-12-21, Ranked Quick, v0.4.0.0)
+
+Found from screenshots and `/mj state` output; fixed in code, not yet re-tested in game:
+
+- **Meld tiles were read three times each.** A pon came back as nine tiles and a chi as `9p 9p 9p 8p 8p 8p 7p 7p 7p`. Effects: own melds were not recognised (wrong shanten, and no discard advice after calling); opponents' chi hands were labelled "Toitoi threat"; seen-tile counts were inflated, so tiles were called safe ("no-chance") when they were not. Fix: `Meld.CollapseTripledRead`, applied to own and opponent meld slots.
+- **Round tracking fell one hand behind.** After the dealership passed, the advisor showed `East 1 · honba 1` during East 2; it showed East 3 correctly on the next hand. The seat wind read at the first state of a hand can still be the previous hand's. Fix: `MatchProgressTracker.ObserveSelfWind` re-interprets the hand start when the wind changes during the hand.
+
+To confirm after the fix: `/mj state` with melds on the table lists three tiles per pon or chi; the advisor gives a discard after your own pon/chi; the hand label matches the game's `EAST n` on every hand. `/mj round` has still not been run live, so it is unknown whether the game's own round label is being read (`label=-1/-1` means it is not).
+
 ## Next steps
 
 1. Fix whatever the live test turns up in round tracking. This comes first: the two flags that carry the gain depend on it.

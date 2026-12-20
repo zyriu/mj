@@ -10,6 +10,11 @@ public sealed class MatchProgressTracker
     private int previousSelfWind = -1;
     private bool lastHandWasDraw;
     private bool handOpen;
+    private (int Dealership, int Honba, bool HasHand, int PreviousSelfWind, bool LastHandWasDraw) beforeStart = (-1, 0, false, -1, false);
+    private IReadOnlyList<int?> startScores = [];
+    private bool startIsQuick;
+    private int startLabelRoundWind = -1;
+    private int startLabelKyoku = -1;
 
     /// <summary>Zero-based dealership index (0 = East 1, 4 = South 1), or -1 when unknown.</summary>
     public int DealershipIndex { get; private set; } = -1;
@@ -49,6 +54,16 @@ public sealed class MatchProgressTracker
         if (selfSeatWind is < 0 or > 3)
             return;
 
+        if (!handOpen)
+        {
+            beforeStart = (DealershipIndex, Honba, HasHand, previousSelfWind, lastHandWasDraw);
+            startScores = scores;
+            startIsQuick = isQuickMatch;
+        }
+
+        startLabelRoundWind = labelRoundWind;
+        startLabelKyoku = labelKyoku;
+
         if (!HasHand)
         {
             DealershipIndex = IsFreshMatch(scores) ? 0 : -1;
@@ -80,6 +95,24 @@ public sealed class MatchProgressTracker
         HasHand = true;
         handOpen = true;
         lastHandWasDraw = false;
+    }
+
+    /// <summary>
+    /// Call with the local seat wind whenever it is read during a hand. The wind shown at the first readable
+    /// state of a hand can still be the previous hand's (seen live: the dealership passed but the tracker
+    /// counted a repeat). When the wind differs from the one the hand was opened with, the hand start is
+    /// re-interpreted with the new wind.
+    /// </summary>
+    /// <returns>True when the hand start was re-interpreted.</returns>
+    public bool ObserveSelfWind(int selfSeatWind)
+    {
+        if (!handOpen || selfSeatWind is < 0 or > 3 || selfSeatWind == previousSelfWind)
+            return false;
+
+        (DealershipIndex, Honba, HasHand, previousSelfWind, lastHandWasDraw) = beforeStart;
+        handOpen = false;
+        OnHandStart(selfSeatWind, startScores, startIsQuick, startLabelRoundWind, startLabelKyoku);
+        return true;
     }
 
     /// <summary>Call once when the current hand is known to be over, before the next <see cref="OnHandStart"/>.</summary>

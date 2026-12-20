@@ -472,7 +472,7 @@ public static class CallPolicy
     private const int VsRiichiMinPointsDealer = 11000;
 
     /// <summary>Follow-up cut danger score that declines a call against a hard open threat (CallThreatAware).</summary>
-    private const int FollowUpDangerVeto = 40;
+    private const int FollowUpDangerVeto = 80;
 
     /// <summary>Highest danger score a keiten cut may have against current threats (CallKeiten).</summary>
     private const int KeitenMaxDanger = 12;

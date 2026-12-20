@@ -75,7 +75,8 @@ public static class TurnPolicy
                     seen,
                     input.Context.RoundWind,
                     input.Context.DoraIndicators,
-                    input.Context.RemainingDraws)
+                    input.Context.RemainingDraws,
+                    input.Options.DangerRefine)
                 : default;
             bool furiten = scored.Option.Shanten == 0
                 && IsFuriten(input.Counts14, scored.Option.Tile, input.Melds.Count, input.OwnRiver);
@@ -106,7 +107,82 @@ public static class TurnPolicy
         if (threats.Count > 0)
             return DecideUnderThreat(evaluated, chosenIdx, baseReason, threats, input);
 
+        int lateIdx = LateDefensiveCutIndex(evaluated, input, seen);
+        if (lateIdx >= 0)
+            return Finish(evaluated[lateIdx], input, "late defensive cut", isFold: false, evaluated);
+
         return Finish(evaluated[chosenIdx], input, baseReason, isFold: false, evaluated);
+    }
+
+    /// <summary>Draws left at or below which <see cref="EvalOptions.DamaAwareness"/> applies.</summary>
+    private const int DamaAwarenessMaxDraws = 20;
+
+    /// <summary>
+    /// <see cref="EvalOptions.DamaAwareness"/>: late, undeclared, with a hopeless hand (best shanten ≥ 2),
+    /// the index of the discard with the lowest generic danger against all opponents among cuts that lose at
+    /// most one shanten (ties keep value order); -1 when the rule does not apply.
+    /// </summary>
+    private static int LateDefensiveCutIndex(EvaluatedOption[] evaluated, TurnInput input, int[] seen)
+    {
+        if (!input.Options.DamaAwareness
+            || input.Context.RemainingDraws > DamaAwarenessMaxDraws
+            || input.AllOpponentRivers.Count == 0)
+            return -1;
+
+        int bestShanten = int.MaxValue;
+        foreach (EvaluatedOption e in evaluated)
+            bestShanten = Math.Min(bestShanten, e.Scored.Option.Shanten);
+        if (bestShanten < 2)
+            return -1;
+
+        int bestIdx = -1;
+        double bestDanger = double.MaxValue;
+        for (int i = 0; i < evaluated.Length; i++)
+        {
+            if (evaluated[i].Scored.Option.Shanten > bestShanten + 1)
+                continue;
+            double danger = GenericDanger(evaluated[i].Scored.Option.Tile, input, seen);
+            if (danger < bestDanger)
+            {
+                bestDanger = danger;
+                bestIdx = i;
+            }
+        }
+
+        return bestIdx;
+    }
+
+    /// <summary>Rank-based danger of a tile against undeclared opponents, scaled by dora and by how many opponents it is not safe against.</summary>
+    private static double GenericDanger(int tile, TurnInput input, int[] seen)
+    {
+        double baseDanger;
+        if (Tiles.IsHonor(tile))
+            baseDanger = seen[tile] >= 3 ? 0.2 : seen[tile] == 2 ? 1.0 : 2.0;
+        else
+        {
+            baseDanger = Tiles.Rank(tile) switch
+            {
+                1 or 9 => 1.0,
+                2 or 8 => 1.5,
+                3 or 7 => 2.0,
+                _ => 3.0,
+            };
+        }
+
+        bool isDora = false;
+        if (input.Context.DoraIndicators is { } indicators)
+        {
+            foreach (int ind in indicators)
+            {
+                if (ind >= 0 && YakuCalculator.DoraFromIndicator(ind) == tile)
+                {
+                    isDora = true;
+                    break;
+                }
+            }
+        }
+
+        return baseDanger * (isDora ? 2.0 : 1.0) * UnsafeOpponentCount(tile, input.AllOpponentRivers, seen);
     }
 
     private static TurnDecision DecideUnderThreat(
@@ -401,19 +477,6 @@ public static class TurnPolicy
                 continue;
             }
 
-            // CommonSafe: among equally safe tiles, prefer one that is also safe against the undeclared opponents.
-            if (commonSafe)
-            {
-                int aUnsafe = UnsafeOpponentCount(a.Scored.Option.Tile, rivers, seen);
-                int bUnsafe = UnsafeOpponentCount(b.Scored.Option.Tile, rivers, seen);
-                if (aUnsafe != bUnsafe)
-                {
-                    if (aUnsafe < bUnsafe)
-                        bestIdx = i;
-                    continue;
-                }
-            }
-
             // Tertiary (both genbutsu or virtually equal danger):
             // 1) If folding with genbutsu, prefer keeping 1-shanten / tenpai (mawashidachi) if one keeps it and the other breaks it.
             // 2) Otherwise prefer cutting from a duplicate safe tile (pair/triplet) so we retain safe copies for future turns.
@@ -434,6 +497,16 @@ public static class TurnPolicy
                     if (aCopies >= 2) bestIdx = i;
                     continue;
                 }
+            }
+
+            // CommonSafe (retune 1: last tie-break): prefer the tile that is also safe against the undeclared opponents.
+            if (commonSafe)
+            {
+                int aUnsafe = UnsafeOpponentCount(a.Scored.Option.Tile, rivers, seen);
+                int bUnsafe = UnsafeOpponentCount(b.Scored.Option.Tile, rivers, seen);
+                if (aUnsafe < bUnsafe)
+                    bestIdx = i;
+                continue;
             }
             // Otherwise preserve `evaluated` order (higher offensive value first).
         }
@@ -1013,7 +1086,8 @@ public static class TurnPolicy
                 seen,
                 input.Context.RoundWind,
                 input.Context.DoraIndicators,
-                input.Context.RemainingDraws);
+                input.Context.RemainingDraws,
+                input.Options.DangerRefine);
             if (a.DealInProbability <= 0)
                 continue;
 

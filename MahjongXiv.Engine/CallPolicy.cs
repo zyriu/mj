@@ -441,11 +441,11 @@ public static class CallPolicy
                 return "avoid opening into riichi";
             if (sd.AvgWinPoints < (ctx.Dealer ? VsRiichiMinPointsDealer : VsRiichiMinPoints))
                 return "avoid opening into riichi";
-            if (DangerCalculator.Assess(cut, threats, seen, ctx.RoundWind, ctx.DoraIndicators, ctx.RemainingDraws).Score != 0)
+            if (DangerCalculator.Assess(cut, threats, seen, ctx.RoundWind, ctx.DoraIndicators, ctx.RemainingDraws, extras.Options.DangerRefine).Score != 0)
                 return "avoid opening into riichi";
         }
         else if (opts.CallThreatAware && threats is { Count: > 0 } && AnyHardThreat(threats)
-                 && DangerCalculator.Assess(cut, threats, seen, ctx.RoundWind, ctx.DoraIndicators, ctx.RemainingDraws).Score >= FollowUpDangerVeto)
+                 && DangerCalculator.Assess(cut, threats, seen, ctx.RoundWind, ctx.DoraIndicators, ctx.RemainingDraws, extras.Options.DangerRefine).Score >= FollowUpDangerVeto)
         {
             return "follow-up cut too dangerous";
         }
@@ -529,7 +529,7 @@ public static class CallPolicy
                 return true;
             }
 
-            int danger = DangerCalculator.Assess(sd.Option.Tile, threats, seen, ctx.RoundWind, ctx.DoraIndicators, ctx.RemainingDraws).Score;
+            int danger = DangerCalculator.Assess(sd.Option.Tile, threats, seen, ctx.RoundWind, ctx.DoraIndicators, ctx.RemainingDraws, extras.Options.DangerRefine).Score;
             if (danger <= KeitenMaxDanger && danger < bestDanger)
             {
                 bestDanger = danger;

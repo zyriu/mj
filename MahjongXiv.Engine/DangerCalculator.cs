@@ -137,7 +137,8 @@ public static class DangerCalculator
         ReadOnlySpan<int> seen,
         int roundWind = -1,
         IReadOnlyList<int>? doraIndicators = null,
-        int remainingDraws = 35)
+        int remainingDraws = 35,
+        bool refine = false)
     {
         if (threats.Count == 0)
             return new DangerAssessment(0, 0.0, 0.0, string.Empty);
@@ -157,7 +158,7 @@ public static class DangerCalculator
         {
             ThreatInfo threat = threats[i];
             (int score, double prob, double lossMult, string tag) = threat.IsRiichi
-                ? AssessRiichi(tile, threat, seen, unseen, roundWind, isDora, nearDora)
+                ? AssessRiichi(tile, threat, seen, unseen, roundWind, isDora, nearDora, refine)
                 : AssessOpenHand(tile, threat, seen, unseen, roundWind, isDora, nearDora, remainingDraws);
 
             if (score == 0)
@@ -208,7 +209,7 @@ public static class DangerCalculator
     }
 
     private static (int Score, double Prob, double LossMult, string Tag) AssessRiichi(
-        int tile, ThreatInfo threat, ReadOnlySpan<int> seen, int unseen, int roundWind, bool isDora, bool nearDora)
+        int tile, ThreatInfo threat, ReadOnlySpan<int> seen, int unseen, int roundWind, bool isDora, bool nearDora, bool refine)
     {
         if (threat.River.Contains(tile))
             return (0, 0.0, 1.0, "Genbutsu");
@@ -218,13 +219,13 @@ public static class DangerCalculator
         double lossMult = threat.IsIppatsuTurn ? 1.32 : 1.0;
 
         if (Tiles.IsHonor(tile))
-            return AssessRiichiHonor(tile, threat, unseen, roundWind, isDora, lossMult);
+            return AssessRiichiHonor(tile, threat, unseen, roundWind, isDora, lossMult, refine);
 
-        return AssessRiichiNumber(tile, threat, seen, unseen, isDora, nearDora, lossMult);
+        return AssessRiichiNumber(tile, threat, seen, unseen, isDora, nearDora, lossMult, refine);
     }
 
     private static (int Score, double Prob, double LossMult, string Tag) AssessRiichiHonor(
-        int tile, ThreatInfo threat, int unseen, int roundWind, bool isDora, double lossMult)
+        int tile, ThreatInfo threat, int unseen, int roundWind, bool isDora, double lossMult, bool refine)
     {
         bool yakuhaiForThreat = tile >= 31
             || (threat.SeatWind is >= 0 and <= 3 && tile == 27 + threat.SeatWind)
@@ -244,6 +245,13 @@ public static class DangerCalculator
         if (yakuhaiForThreat && unseen >= 2)
             lossMult *= 1.15;
 
+        // DangerRefine: the round wind is a double wind (two han) for the riichi player whose seat wind matches it.
+        if (refine && roundWind is >= 0 and <= 3 && tile == 27 + roundWind && threat.SeatWind == roundWind && unseen >= 2)
+        {
+            lossMult *= 1.25;
+            tag += " (double wind)";
+        }
+
         if (isDora && unseen >= 1)
         {
             prob = Math.Min(0.45, prob * 1.30);
@@ -256,7 +264,7 @@ public static class DangerCalculator
     }
 
     private static (int Score, double Prob, double LossMult, string Tag) AssessRiichiNumber(
-        int tile, ThreatInfo threat, ReadOnlySpan<int> seen, int unseen, bool isDora, bool nearDora, double lossMult)
+        int tile, ThreatInfo threat, ReadOnlySpan<int> seen, int unseen, bool isDora, bool nearDora, double lossMult, bool refine)
     {
         int rank = Tiles.Rank(tile);
 
@@ -307,6 +315,15 @@ public static class DangerCalculator
             _ => false,
         };
 
+        // DangerRefine: one-chance for inner ranks, where a two-sided wait needs tiles on one (3, 7) or both (4-6) sides.
+        bool innerOneChance = refine && rank switch
+        {
+            3 => seen[tile + 1] == 3 || seen[tile + 2] == 3,
+            7 => seen[tile - 1] == 3 || seen[tile - 2] == 3,
+            4 or 5 or 6 => (seen[tile - 2] == 3 || seen[tile - 1] == 3) && (seen[tile + 1] == 3 || seen[tile + 2] == 3),
+            _ => false,
+        };
+
         double prob;
         string tag;
 
@@ -348,6 +365,11 @@ public static class DangerCalculator
             if (oneChance)
             {
                 prob *= 0.72;
+                tag = "One-chance";
+            }
+            else if (innerOneChance)
+            {
+                prob *= 0.80;
                 tag = "One-chance";
             }
 

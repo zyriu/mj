@@ -235,6 +235,7 @@ public sealed record EvalOptions
     /// <summary>
     /// Riichi danger-model refinements: one-chance for inner ranks 3–7 (×0.80) and extra loss (×1.25) for a
     /// double wind discarded into the riichi player whose seat wind equals the round wind.
+    /// Rejected by its Step 9 gate (and one retune); kept off.
     /// </summary>
     public bool DangerRefine { get; init; }
 

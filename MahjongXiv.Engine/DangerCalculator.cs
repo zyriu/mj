@@ -369,7 +369,7 @@ public static class DangerCalculator
             }
             else if (innerOneChance)
             {
-                prob *= 0.72; // retune 1 (spec: 0.80)
+                prob *= 0.80;
                 tag = "One-chance";
             }
 

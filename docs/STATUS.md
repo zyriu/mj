@@ -69,6 +69,12 @@ Found from screenshots and `/mj state` output; fixed in code, not yet re-tested 
 
 To confirm after the fix: `/mj state` with melds on the table lists three tiles per pon or chi; the advisor gives a discard after your own pon/chi; the hand label matches the game's `EAST n` on every hand. `/mj round` has still not been run live, so it is unknown whether the game's own round label is being read (`label=-1/-1` means it is not).
 
+## Second live test (2026-12-21, v0.4.1.0)
+
+One Ranked Quick match, won with 47,800 (three riichi, three ron). `/mj round` on East 1 printed `dealership=0 (East 1) honba=0 carriedSticks=0 hasHand=True`; the rest of the line (`label=…`) was cut off in the screenshot, so it is still unknown whether the game's round label is read. Own and opponent melds were not exercised.
+
+- **Riichi discard highlight disappeared after pressing Riichi.** The brackets show while the Riichi / Pass popup is up, then vanish while the game waits for the riichi discard (a state code that is not 6, 28 or 30). Fix: `LiveBoard.HoldRiichiAdvice` keeps the advised discard on screen until our river grows, and logs `Holding riichi discard advice in state N` so the code becomes known. Not yet re-tested in game.
+
 ## Next steps
 
 1. Fix whatever the live test turns up in round tracking. This comes first: the two flags that carry the gain depend on it.

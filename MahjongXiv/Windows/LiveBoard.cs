@@ -148,6 +148,9 @@ internal sealed class LiveBoard
         Phase = MapPhase(Present, State);
         Rules = EmjTableGuard.CurrentRules;
 
+        if (HoldRiichiAdvice(now))
+            return;
+
         if (Phase == BoardPhase.BetweenHands)
         {
             sawBetweenHands = true;
@@ -333,6 +336,16 @@ internal sealed class LiveBoard
             {
                 Advice = AdviceKind.Discard;
                 BestDiscard = TurnDecision.Discard;
+            }
+
+            if (Advice == AdviceKind.Discard && TurnDecision.DeclareRiichi && board is not null)
+            {
+                riichiHoldRiverCount = board.Rivers[MjConstants.SelfIndex].Count;
+                riichiHoldSince = Environment.TickCount64;
+            }
+            else
+            {
+                riichiHoldRiverCount = -1;
             }
 
             return;
@@ -1015,6 +1028,45 @@ internal sealed class LiveBoard
         return sb.ToString();
     }
 
+    /// <summary>Own river length when the current riichi discard advice was computed, or -1 when none is held.</summary>
+    private int riichiHoldRiverCount = -1;
+    private long riichiHoldSince;
+    private int riichiHoldLoggedState = -1;
+    private const long RiichiHoldMaxMs = 30_000;
+
+    /// <summary>
+    /// After the Riichi button is pressed the game waits for the riichi discard in a state that is not one of
+    /// the known own-turn codes, which used to drop the highlight exactly when the tile has to be picked.
+    /// While our river has not grown since a riichi discard was advised, keep that advice on screen unchanged.
+    /// </summary>
+    private bool HoldRiichiAdvice(long now)
+    {
+        if (riichiHoldRiverCount < 0 || Phase == BoardPhase.OurTurn)
+            return false;
+
+        bool hold = Phase is BoardPhase.Watching or BoardPhase.CallOffered
+            && Advice == AdviceKind.Discard
+            && BestDiscard >= 0
+            && now - riichiHoldSince <= RiichiHoldMaxMs
+            && EmjBoardReader.TryReadBoard(readRoundWind: false) is { } board
+            && board.Rivers[MjConstants.SelfIndex].Count == riichiHoldRiverCount;
+
+        if (!hold)
+        {
+            riichiHoldRiverCount = -1;
+            return false;
+        }
+
+        if (riichiHoldLoggedState != State)
+        {
+            riichiHoldLoggedState = State;
+            MjLog.Info($"Holding riichi discard advice in state {State}.");
+        }
+
+        Phase = BoardPhase.OurTurn;
+        return true;
+    }
+
     private void ClearAdvice()
     {
         Advice = AdviceKind.None;
@@ -1060,6 +1112,7 @@ internal sealed class LiveBoard
         lastActingSeat = -1;
         cachedRoundWind = -1;
         progress.Reset();
+        riichiHoldRiverCount = -1;
         handHadDiscards = false;
         lastRemainingDraws = 70;
         riichiSeenThisHand = 0;

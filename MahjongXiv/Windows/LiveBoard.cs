@@ -148,6 +148,12 @@ internal sealed class LiveBoard
         Phase = MapPhase(Present, State);
         Rules = EmjTableGuard.CurrentRules;
 
+        if (State != traceLastState)
+        {
+            MjLog.Info($"TRACE state {traceLastState} -> {State} ({Phase})");
+            traceLastState = State;
+        }
+
         if (HoldRiichiAdvice(now))
             return;
 
@@ -223,6 +229,40 @@ internal sealed class LiveBoard
         lastSignature = sig;
 
         RecomputeAdvice(Snapshot, Board, ctx, actions);
+        TraceAdvice(actions);
+    }
+
+    private int traceLastState = int.MinValue;
+    private string traceLastAdvice = string.Empty;
+
+    /// <summary>One log line per change of advice, so a match can be reviewed from the log alone.</summary>
+    private void TraceAdvice(IReadOnlyList<ActionOption> actions)
+    {
+        if (Phase is not (BoardPhase.OurTurn or BoardPhase.CallOffered))
+            return;
+
+        string advice = Advice switch
+        {
+            AdviceKind.Discard => $"discard {Tiles.Name(BestDiscard)}"
+                + (TurnDecision.DeclareRiichi ? " RIICHI" : "")
+                + (TurnDecision.IsDama ? " DAMA" : "")
+                + (TurnDecision.IsFold ? " FOLD" : "")
+                + $" | {TurnDecision.Reason}",
+            AdviceKind.Call => $"call {Call.Action} on {(Call.OfferedTile >= 0 ? Tiles.Name(Call.OfferedTile) : "?")} | {Call.Reason}",
+            AdviceKind.None => "none",
+            _ => Advice.ToString(),
+        };
+
+        string melds = Snapshot.MeldCount > 0 ? $" melds[{string.Join(" ", Snapshot.Melds)}]" : "";
+        string buttons = actions.Count > 0 ? $" buttons[{string.Join(",", actions.Select(static a => a.Label))}]" : "";
+        string threats = Threats.Count > 0 ? $" threats={Threats.Count}" : "";
+        string line = $"TRACE advice state={State} {HandLabel(progress.DealershipIndex)} honba={progress.Honba} "
+            + $"left={Context.RemainingDraws} hand={Snapshot.Notation}{melds} shanten={Shanten}{threats}{buttons} => {advice}";
+        if (line == traceLastAdvice)
+            return;
+
+        traceLastAdvice = line;
+        MjLog.Info(line);
     }
 
     private void RecomputeAdvice(
@@ -558,7 +598,10 @@ internal sealed class LiveBoard
             cachedRoundWind = -1;
 
             if (handHadDiscards)
+            {
+                MjLog.Info($"TRACE hand end: draw={lastRemainingDraws <= 1} lastRemaining={lastRemainingDraws} riichi={riichiSeenThisHand}");
                 progress.OnHandEnd(exhaustiveDraw: lastRemainingDraws <= 1, riichiSeenThisHand);
+            }
             handHadDiscards = false;
             riichiSeenThisHand = 0;
             lastRemainingDraws = 70;
@@ -576,7 +619,11 @@ internal sealed class LiveBoard
             {
                 int currMelds = board.OpponentMeldsBySeat[i].OpenMeldCount;
                 if (currMelds > prevOpenMeldCounts[i])
+                {
                     anyCallThisTick = true;
+                    MjLog.Info($"TRACE opponent meld: seat {i} now {currMelds} open, tiles "
+                        + $"[{string.Join(" ", board.OpponentMeldsBySeat[i].Tiles.Select(Tiles.Name))}]");
+                }
                 prevOpenMeldCounts[i] = currMelds;
             }
         }
@@ -746,6 +793,7 @@ internal sealed class LiveBoard
 
         progress.OnHandStart(selfWind, scores, Rules.IsQuickMatch, labelRoundWind, labelKyoku);
         handStartPending = false;
+        MjLog.Info($"TRACE hand start: {DescribeProgress()} scores=[{string.Join(",", scores.Select(static x => x?.ToString() ?? "?"))}]");
     }
 
     /// <summary>One-line description of the tracked match progress, for the <c>/mj round</c> debug command.</summary>

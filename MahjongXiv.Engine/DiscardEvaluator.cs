@@ -244,6 +244,12 @@ public sealed record EvalOptions
     /// </summary>
     public bool ChiitoiRegularTiebreak { get; init; } = true;
 
+    /// <summary>Open-hand threats: raise the estimated loss when the melds already show two or more han. Awaiting its gate.</summary>
+    public bool OpenThreatYaku { get; init; }
+
+    /// <summary>Soft open threats: a 2+ shanten hand takes the safer same-shanten cut from a lower expected loss. Awaiting its gate.</summary>
+    public bool SoftThreatWeave { get; init; }
+
     public bool DangerRefine { get; init; }
 
     /// <summary>

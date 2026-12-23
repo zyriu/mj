@@ -98,6 +98,51 @@ public sealed record ThreatInfo
         return -1;
     }
 
+    /// <summary>
+    /// Han already shown in this open hand's melds: one per triplet of dragons, of its seat wind and of the
+    /// round wind (a double wind counts twice).
+    /// </summary>
+    public int SecuredYakuHan(int roundWind)
+    {
+        Span<int> counts = stackalloc int[7];
+        foreach (int t in MeldTiles)
+            if (t >= 27 && t < 34)
+                counts[t - 27]++;
+
+        int han = 0;
+        for (int z = 0; z < 7; z++)
+        {
+            if (counts[z] < 3)
+                continue;
+            if (z >= 4)
+                han++;
+            if (SeatWind is >= 0 and <= 3 && z == SeatWind)
+                han++;
+            if (roundWind is >= 0 and <= 3 && z == roundWind)
+                han++;
+        }
+
+        return han;
+    }
+
+    /// <summary>
+    /// <see cref="EstimatedLoss"/> for an open hand, raised when its melds already show two or more han
+    /// (seen live: a dealer's double-East pon paid 12,000 while the estimate was 3,900). The base estimate
+    /// already assumes one yaku; each further secured han is worth what a visible dora is.
+    /// </summary>
+    public int OpenLossWithSecuredYaku(int roundWind)
+    {
+        int loss = EstimatedLoss;
+        if (IsRiichi || DetectFlushSuit() >= 0)
+            return loss;
+
+        int extraHan = SecuredYakuHan(roundWind) - 1;
+        if (extraHan <= 0)
+            return loss;
+
+        return Math.Min(IsDealer ? 12000 : 8000, loss + extraHan * (IsDealer ? 2600 : 1800));
+    }
+
     private int EstimateOpenLoss()
     {
         int flushSuit = DetectFlushSuit();
@@ -138,7 +183,8 @@ public static class DangerCalculator
         int roundWind = -1,
         IReadOnlyList<int>? doraIndicators = null,
         int remainingDraws = 35,
-        bool refine = false)
+        bool refine = false,
+        bool openYaku = false)
     {
         if (threats.Count == 0)
             return new DangerAssessment(0, 0.0, 0.0, string.Empty);
@@ -171,7 +217,10 @@ public static class DangerCalculator
 
             survival *= 1.0 - prob;
             scoreSurvival *= 1.0 - score / 100.0;
-            expectedLoss += prob * threat.EstimatedLoss * lossMult;
+            int loss = openYaku && !threat.IsRiichi
+                ? threat.OpenLossWithSecuredYaku(roundWind)
+                : threat.EstimatedLoss;
+            expectedLoss += prob * loss * lossMult;
 
             if (score > worstScore)
             {

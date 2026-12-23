@@ -34,7 +34,7 @@ Measured in simulation against the original engine (`6bcddb5`):
 
 Nearly all of the gain is from the two push/fold flags.
 
-Implemented but off (rejected by their gates, mostly as no-ops): `PlacementRiichi`, `CallToitoi`, `CallLoose`, `CallThreatAware`, `CallPlacement`, `OpenCallability`, `CommonSafe`, `DangerRefine`.
+Implemented but off (rejected by their gates, mostly as no-ops): `PlacementRiichi`, `CallToitoi`, `CallLoose`, `CallThreatAware`, `CallPlacement`, `OpenCallability`, `CommonSafe`, `DangerRefine`, `OpenThreatYaku`, `SoftThreatWeave`.
 
 ## Live test: what is expected
 
@@ -97,7 +97,7 @@ Fourth place: the dealer won five hands in a row (East 1 honba 0 to 4) and two d
 - **The riichi declaration tile is not in the river slots.** After riichi with 6p the own river read `6m 1z 6z 1p 4m 4s 8s 9s 8m`, no 6p, and the riichi hold lasted 12 s into other players' turns because the river never grew. This also explains the "discard unreadable" calls (strict and lenient slot counts were equal, so it is not a visibility problem). Fix: `WithRiichiTile` looks for the one tile under the river container that the slots do not account for, on a seat with the Riichi badge, and inserts it where first seen; `TRACE riichi tile:` says whether it was found. Unconfirmed guess that the tile is under the same container (node 117/120/123/126 are unaccounted for). The hold now also ends when the hand is back to waiting size.
 - **Score read as the last win/loss.** A panel keeps the points delta (`-12600`) after the result screen; the "largest magnitude" rule took it as the score whenever the real score was smaller (seat at 11,000 read as −12,600 for a whole hand, which feeds the placement model). Fix: the zero-padded text (`011000`) is the score.
 - **Honba and riichi sticks are readable:** `× N` at `1>21>23` matched honba on both surveys, `× N` at `1>21>22` is presumably the stick count. Not used yet; could replace the inferred values.
-- **Strategy gap: no defence against an open dealer.** East 1: dealer ponned East (double wind) on turn 1; with a 2-shanten hand and no value the advisor cut 6p as "best value" at 37 left and dealt into 12,000. Open-hand threats are counted (`threats=1`) but only riichi triggers push/fold. Needs a gated change.
+- **Open dealer deal-in (investigated, no change shipped).** East 1: dealer ponned East (double wind) on turn 1; with a 2-shanten hand the advisor cut 6p as "best value" at 37 left and dealt into 12,000. The model puts that deal-in at about 2–3% (`pTenpai` 0.18 for one meld on turn 8 × 0.145 for a live middle tile). Two flags were written and gated, all REJECT, every z negative: `OpenThreatYaku` (open-hand loss raised by han shown in the melds beyond the first) zq −0.35, zf −0.90; `SoftThreatWeave` (2+ shanten hands take the safer same-shanten cut from expected loss 110 instead of 240) zq −0.83, zf −0.76; both zq −1.26; retune restricted to open hands worth 6,000+ with their shown yaku, `prior` rule: zq −0.39, zf −0.25, zc −1.77. Both stay off. Conclusion: in simulation, giving up efficiency against open hands costs more than it saves, even expensive ones. Caveat: the opponents are copies of the engine. Not tried: a higher `pTenpai` for one-meld hands, calibrated on real game logs.
 
 ## Next steps
 

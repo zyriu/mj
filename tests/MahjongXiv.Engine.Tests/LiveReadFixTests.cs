@@ -135,3 +135,52 @@ public class ChiitoiRegularTiebreakTests
         Assert.True(cut9m > cut7s);
     }
 }
+
+/// <summary>Fourth live test: a dealer's double-East pon was priced like any cheap open hand.</summary>
+public class OpenThreatYakuTests
+{
+    private static ThreatInfo OpenThreat(string meldTiles, bool dealer, int seatWind) => new()
+    {
+        River = Array.Empty<int>(),
+        IsRiichi = false,
+        IsDealer = dealer,
+        SeatWind = seatWind,
+        OpenMeldCount = meldTiles.Count(char.IsDigit) / 3,
+        MeldTiles = Tiles.ParseCounts(meldTiles).SelectMany((c, t) => Enumerable.Repeat(t, c)).ToArray(),
+        AllMeldsTriplets = true,
+    };
+
+    [Fact]
+    public void SecuredYakuHan_CountsDragonsSeatWindAndRoundWind()
+    {
+        Assert.Equal(2, OpenThreat("111z", dealer: true, seatWind: 0).SecuredYakuHan(roundWind: 0));
+        Assert.Equal(1, OpenThreat("111z", dealer: false, seatWind: 2).SecuredYakuHan(roundWind: 0));
+        Assert.Equal(0, OpenThreat("222z", dealer: false, seatWind: 2).SecuredYakuHan(roundWind: 0));
+        Assert.Equal(2, OpenThreat("555z777z", dealer: false, seatWind: 1).SecuredYakuHan(roundWind: 0));
+        Assert.Equal(0, OpenThreat("222m", dealer: true, seatWind: 0).SecuredYakuHan(roundWind: 0));
+    }
+
+    [Fact]
+    public void OpenLoss_RisesOnlyFromTheSecondSecuredHan()
+    {
+        ThreatInfo doubleEast = OpenThreat("111z", dealer: true, seatWind: 0);
+        ThreatInfo singleDragon = OpenThreat("555z", dealer: true, seatWind: 0);
+
+        Assert.Equal(doubleEast.EstimatedLoss + 2600, doubleEast.OpenLossWithSecuredYaku(roundWind: 0));
+        Assert.Equal(singleDragon.EstimatedLoss, singleDragon.OpenLossWithSecuredYaku(roundWind: 0));
+    }
+
+    [Fact]
+    public void Assess_ChargesMoreAgainstADoubleWindPonOnlyWithTheFlag()
+    {
+        ThreatInfo[] threats = [OpenThreat("111z", dealer: true, seatWind: 0)];
+        int[] seen = new int[Tiles.TypeCount];
+        int tile = Tiles.Index("6p");
+
+        double off = DangerCalculator.Assess(tile, threats, seen, roundWind: 0, remainingDraws: 37).ExpectedLoss;
+        double on = DangerCalculator.Assess(tile, threats, seen, roundWind: 0, remainingDraws: 37, openYaku: true).ExpectedLoss;
+
+        Assert.True(off > 0, $"off={off}");
+        Assert.True(on > off * 1.5, $"off={off} on={on}");
+    }
+}

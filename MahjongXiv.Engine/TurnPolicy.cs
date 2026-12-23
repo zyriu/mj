@@ -76,7 +76,8 @@ public static class TurnPolicy
                     input.Context.RoundWind,
                     input.Context.DoraIndicators,
                     input.Context.RemainingDraws,
-                    input.Options.DangerRefine)
+                    input.Options.DangerRefine,
+                    input.Options.OpenThreatYaku)
                 : default;
             bool furiten = scored.Option.Shanten == 0
                 && IsFuriten(input.Counts14, scored.Option.Tile, input.Melds.Count, input.OwnRiver);
@@ -411,7 +412,19 @@ public static class TurnPolicy
 
         // Otherwise weave (mawashidachi): if the top cut is noticeably dangerous while a same-shanten cut is much safer
         // with comparable efficiency, take the safer cut.
-        if (offensive.Danger.ExpectedLoss * riskAversion >= 240.0)
+        // A hand two or more steps from ready rarely wins against an opponent who is already calling, so it
+        // gives up efficiency for safety at half the expected loss a nearly ready hand accepts.
+        // Retune after the first gate (zq -0.83, zf -0.76 for every soft threat): only against an open hand
+        // that is visibly expensive (6,000+ with its secured yaku and dora), where the trade is clearest.
+        bool expensiveOpen = false;
+        if (input.Options.SoftThreatWeave && offensive.Scored.Option.Shanten >= 2 && input.Threats is { } softThreats)
+        {
+            foreach (ThreatInfo t in softThreats)
+                if (!t.IsRiichi && t.OpenLossWithSecuredYaku(input.Context.RoundWind) >= 6000)
+                    expensiveOpen = true;
+        }
+        double weaveFrom = expensiveOpen ? 110.0 : 240.0;
+        if (offensive.Danger.ExpectedLoss * riskAversion >= weaveFrom)
         {
             int targetShanten = offensive.Scored.Option.Shanten;
             int bestIdx = offensiveIdx;
@@ -1090,7 +1103,8 @@ public static class TurnPolicy
                 input.Context.RoundWind,
                 input.Context.DoraIndicators,
                 input.Context.RemainingDraws,
-                input.Options.DangerRefine);
+                input.Options.DangerRefine,
+                input.Options.OpenThreatYaku);
             if (a.DealInProbability <= 0)
                 continue;
 

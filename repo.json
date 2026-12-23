@@ -3,12 +3,12 @@
     "Author": "zyriu",
     "Name": "MahjongXIV",
     "InternalName": "MahjongXIV",
-    "AssemblyVersion": "0.4.4.0",
-    "TestingAssemblyVersion": "0.4.4.0",
+    "AssemblyVersion": "0.4.5.0",
+    "TestingAssemblyVersion": "0.4.5.0",
     "IsTestingExclusive": false,
     "Description": "Reads Doman Mahjong tables and recommends highest-EV discards, riichi/dama, calls, and riichi defense with an optional tile highlight overlay. Strictly read-only: never sends game inputs.",
     "Punchline": "Read-only EV & defense advisor for Doman Mahjong.",
-    "Changelog": "Call advice (pon, chi, ron, pass) now shows as a large coloured banner above the hand and marks the game button. Fixes: own pon read as a concealed kan, calls passed when the discard could not be read, riichi discard highlight lost after pressing Riichi.",
+    "Changelog": "Button advice is shown as brackets on the game button only (banner removed); the reason sits beside the advice in the advisor window. Hands that are close only as seven pairs now discard the tile the normal hand needs least.",
     "RepoUrl": "https://github.com/zyriu/mj",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
@@ -29,6 +29,6 @@
     "DownloadLinkUpdate": "https://github.com/zyriu/mj/releases/latest/download/latest.zip",
     "DownloadLinkTesting": "https://github.com/zyriu/mj/releases/latest/download/latest.zip",
     "AcceptsFeedback": true,
-    "LastUpdate": "1798033711"
+    "LastUpdate": "1798034340"
   }
 ]

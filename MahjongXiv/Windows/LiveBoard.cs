@@ -70,6 +70,7 @@ internal sealed class LiveBoard
     private bool riversSeeded;
     private int prevFirstDora = -1;
     private int lastDiscardTile = -1;
+    private string traceLastUnread = string.Empty;
     private int lastActingSeat = -1;
     private bool sawBetweenHands;
     private int cachedRoundWind = -1;
@@ -256,8 +257,11 @@ internal sealed class LiveBoard
         string melds = Snapshot.MeldCount > 0 ? $" melds[{string.Join(" ", Snapshot.Melds)}]" : "";
         string buttons = actions.Count > 0 ? $" buttons[{string.Join(",", actions.Select(static a => a.Label))}]" : "";
         string threats = Threats.Count > 0 ? $" threats={Threats.Count}" : "";
+        string dora = Context.DoraIndicators is { } ind ? string.Join(" ", ind.Select(Tiles.Name)) : "";
+        string scores = Board is { } b ? string.Join(",", b.Panels.Select(static p => p.Score?.ToString() ?? "?")) : "";
         string line = $"TRACE advice state={State} {HandLabel(progress.DealershipIndex)} honba={progress.Honba} "
-            + $"left={Context.RemainingDraws} hand={Snapshot.Notation}{melds} shanten={Shanten}{threats}{buttons} => {advice}";
+            + $"left={Context.RemainingDraws} doraInd=[{dora}] scores=[{scores}] hand={Snapshot.Notation}{melds} "
+            + $"shanten={Shanten}{threats}{buttons} => {advice}";
         if (line == traceLastAdvice)
             return;
 
@@ -427,10 +431,47 @@ internal sealed class LiveBoard
             return null;
         }
 
-        int offeredTile = ResolveOfferedTile(snap.Counts, ponOffered, chiOffered);
-        if (offeredTile < 0 || snap.TilesRead != 13 - 3 * snap.MeldCount)
-            return new CallAdvice(CallAction.Pass, offeredTile, -1, -1, -1, "pass (discard unreadable)");
+        if (snap.TilesRead != 13 - 3 * snap.MeldCount)
+            return new CallAdvice(CallAction.Pass, -1, -1, -1, -1, "pass (hand unreadable)");
 
+        int offeredTile = ResolveOfferedTile(snap.Counts, ponOffered, chiOffered);
+        if (offeredTile >= 0)
+            return EvaluateCallOn(snap, ctx, offeredTile, ponOffered, chiOffered, seen);
+
+        // The discard could not be read. Judge every tile the offered buttons could be about: when no
+        // candidate is worth calling the pass is certain, otherwise name the tiles the call applies to.
+        string diag = $"TRACE unread discard: last={lastDiscardTile} recent=[{string.Join(" ", recentOpponentDiscards.Select(Tiles.Name))}]"
+            + $" rivers:{EmjBoardReader.DescribeRiverReads()}";
+        if (diag != traceLastUnread)
+        {
+            traceLastUnread = diag;
+            MjLog.Info(diag);
+        }
+
+        CallAdvice? firstTake = null;
+        var takeTiles = new List<string>();
+        for (int tile = 0; tile < Tiles.TypeCount; tile++)
+        {
+            if (!IsLegalCall(snap.Counts, tile, ponOffered, chiOffered) || (seen is not null && seen[tile] >= 4))
+                continue;
+
+            CallAdvice candidate = EvaluateCallOn(snap, ctx, tile, ponOffered, chiOffered, seen);
+            if (candidate.Action == CallAction.Pass)
+                continue;
+
+            firstTake ??= candidate;
+            takeTiles.Add(Tiles.Name(tile));
+        }
+
+        if (firstTake is not { } take)
+            return new CallAdvice(CallAction.Pass, -1, -1, -1, -1, "pass (discard unreadable, no possible tile is worth calling)");
+
+        return take with { Reason = $"discard unreadable - only if it is {string.Join("/", takeTiles)}: {take.Reason}" };
+    }
+
+    private CallAdvice EvaluateCallOn(
+        in HandSnapshot snap, EvalContext ctx, int offeredTile, bool ponOffered, bool chiOffered, int[]? seen)
+    {
         bool oppRiichi = AnyRiichiThreat();
         var extras = new CallExtras { OfferedIsAka = lastDiscardIsAka, Threats = Threats };
 
@@ -1089,17 +1130,25 @@ internal sealed class LiveBoard
     /// </summary>
     private bool HoldRiichiAdvice(long now)
     {
-        if (riichiHoldRiverCount < 0 || Phase == BoardPhase.OurTurn)
+        if (riichiHoldRiverCount < 0)
             return false;
 
-        bool hold = Phase is BoardPhase.Watching or BoardPhase.CallOffered
-            && Advice == AdviceKind.Discard
+        BoardSnapshot? board = EmjBoardReader.TryReadBoard(readRoundWind: false);
+        bool pending = Advice == AdviceKind.Discard
             && BestDiscard >= 0
             && now - riichiHoldSince <= RiichiHoldMaxMs
-            && EmjBoardReader.TryReadBoard(readRoundWind: false) is { } board
+            && board is not null
             && board.Rivers[MjConstants.SelfIndex].Count == riichiHoldRiverCount;
 
-        if (!hold)
+        if (Phase == BoardPhase.OurTurn)
+        {
+            // Seen live: once Riichi is pressed the own Riichi badge is up while the state is still "own turn",
+            // which would replace the riichi discard by "discard the drawn tile". Keep the advice until the
+            // declaring tile is in the river. Before the button is pressed nothing is held.
+            if (!pending || board?.OwnRiichi != true)
+                return false;
+        }
+        else if (!pending || Phase is not (BoardPhase.Watching or BoardPhase.CallOffered))
         {
             riichiHoldRiverCount = -1;
             return false;

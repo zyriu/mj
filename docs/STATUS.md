@@ -75,6 +75,19 @@ One Ranked Quick match, won with 47,800 (three riichi, three ron). `/mj round` o
 
 - **Riichi discard highlight disappeared after pressing Riichi.** The brackets show while the Riichi / Pass popup is up, then vanish while the game waits for the riichi discard (a state code that is not 6, 28 or 30). Fix: `LiveBoard.HoldRiichiAdvice` keeps the advised discard on screen until our river grows, and logs `Holding riichi discard advice in state N` so the code becomes known. Not yet re-tested in game.
 
+## Third live test (reviewed 2026-12-23, Ranked Quick, v0.4.3.0, from the pasted `[MJ]` log)
+
+Second place with 36,300 (East 1 after a nine-terminals redraw, East 2 won by riichi + ron, East 2 repeat, East 3; an opponent went below zero). First test with TRACE logging and with own calls.
+
+Confirmed working: round and honba tracking on every hand (the first read after a hand is still stale, `ObserveSelfWind` corrects it within 0.2 s; the redraw correctly gave honba 1); opponent melds read as three tiles; call advice (`Pon 6z` yakuhai, `Pon 2s` with the yaku secured, passes with no open yaku or into a riichi).
+
+- **Own pon read as a concealed kan.** `melds[Kan:6z6z6z6z]` after a pon, so the hand counted as closed: `RIICHI` was advised with an open hand and values were wrong. Presumed cause: the sideways (called) tile fails the strict visibility check (alpha/scale), leaving two identical tiles, which is how a concealed kan looks. Fix: `ReadMelds` re-reads a slot leniently (game-visible only) when the strict read gives no meld or a kan, and takes a full three- or four-tile set from that read. `TRACE own melds: <slot>:strict=N/lenient=M->…` records the raw counts so the cause can be confirmed.
+- **`pass (discard unreadable)` on three call offers** (one chi, two pon). The discard was not seen in any river; cause unknown (riichi declaration tile is the suspect for one of them). Fix: the advisor now judges every tile the buttons could be about, so the pass is certain or the call names its tiles; `TRACE unread discard:` logs strict and lenient river slot counts.
+- **Riichi highlight still lost.** After pressing Riichi the state stays 6 but the own Riichi badge is already up, so the advice became "discard the drawn tile". `HoldRiichiAdvice` now also holds during the own turn while the badge is up and the river has not grown.
+- **Seven-pairs trap at 2-shanten.** `9m2233568p5578s33z` cut 8s: seven pairs is 2-shanten (15 tiles), the regular hand 3-shanten (47 tiles), and every loose tile tied. `ChiitoiRegularTiebreak` (off until gated) adds a third of the regular acceptance each cut keeps.
+- The game shows `Honba N` as a text among the action buttons at hand start (`buttons[Honba 1]`), which could verify the tracker. `/mj board` found no round label text, only `× 1` / `× 0` counters at `1>21>23` and `1>21>22`.
+- State codes seen: 6, 30 own turn; 15 call offered (also the idle state between turns); 9, 12, 22, 7, 19, 35 watching; 27 result screen (read as Watching); 2, 29, 32 between hands.
+
 ## Next steps
 
 1. Fix whatever the live test turns up in round tracking. This comes first: the two flags that carry the gain depend on it.

@@ -237,6 +237,9 @@ public sealed record EvalOptions
     /// double wind discarded into the riichi player whose seat wind equals the round wind.
     /// Rejected by its Step 9 gate (and one retune); kept off.
     /// </summary>
+    /// <summary>Seven-pairs-only hands at 2+ shanten: break ties by the regular hand each cut keeps. Awaiting its gate.</summary>
+    public bool ChiitoiRegularTiebreak { get; init; }
+
     public bool DangerRefine { get; init; }
 
     /// <summary>
@@ -263,6 +266,25 @@ public static class DiscardEvaluator
     private const int Tile5m = 4;
     private const int Tile5p = 13;
     private const int Tile5s = 22;
+
+    /// <summary>Live tiles that lower the regular (four sets and a pair) shanten of a closed 13-tile hand.</summary>
+    private static int RegularUkeire(Span<int> hand13, int regularShanten, int[]? seen)
+    {
+        int total = 0;
+        for (int t = 0; t < Tiles.TypeCount; t++)
+        {
+            int live = 4 - (seen is not null ? seen[t] : hand13[t]);
+            if (live <= 0)
+                continue;
+
+            hand13[t]++;
+            if (ShantenCalculator.Regular(hand13, 0) < regularShanten)
+                total += live;
+            hand13[t]--;
+        }
+
+        return total;
+    }
 
     public static List<ScoredDiscard> Rank(
         ReadOnlySpan<int> counts14,
@@ -380,6 +402,15 @@ public static class DiscardEvaluator
                 : opts.OpenCallability && !ctx.Closed
                     ? (long)Math.Round(CallableUkeire(hand13, option, ctx, opts) * UkeireWeight)
                     : option.UkeireCount * (long)UkeireWeight;
+
+            // A hand whose lowest shanten exists only as seven pairs treats every loose tile alike. Credit what
+            // the cut leaves of the regular hand one step behind, so it sheds an isolated tile before a run shape.
+            if (opts.ChiitoiRegularTiebreak && melds.Count == 0 && option.Shanten >= 2 && option.Shanten == bestShanten)
+            {
+                int regular = ShantenCalculator.Regular(hand13, 0);
+                if (regular == option.Shanten + 1)
+                    acceptance += RegularUkeire(hand13, regular, seen) * (long)UkeireWeight / 3;
+            }
 
             long value = ProgressValue(hand13, melds, option.Tile, option.Shanten, acceptance, akaRemaining, seen, ctx, opts);
             int avgPts = 0;

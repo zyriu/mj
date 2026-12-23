@@ -565,6 +565,46 @@ internal static unsafe class EmjBoardReader
             CollectTexts(child, texts, depth + 1);
     }
 
+    private static string lastOwnMeldNote = string.Empty;
+
+    /// <summary>Diagnostic: per seat, how many river slots hold a tile under the strict and the lenient visibility check.</summary>
+    public static string DescribeRiverReads()
+    {
+        if (!TryGetAddon(out AtkUnitBase* addon))
+            return "no addon";
+
+        var sb = new System.Text.StringBuilder();
+        var slot = new List<int>();
+        for (int i = 0; i < MjConstants.RiverNodeIds.Length; i++)
+        {
+            uint firstSlot = MjConstants.RiverNodeIds[i].FirstSlot;
+            int strict = 0, lenient = 0;
+            for (int k = 0; k <= MjConstants.RiverMaxSlots; k++)
+            {
+                uint id = k == 0 ? firstSlot : firstSlot * 10000u + (uint)k;
+                AtkResNode* node = addon->GetNodeById(id);
+                if (node == null)
+                    continue;
+
+                int aka = 0;
+                slot.Clear();
+                if (IsEffectivelyVisible(node))
+                    CollectTilesWithAka(node, slot, ref aka, depth: 0);
+                if (slot.Count > 0)
+                    strict++;
+
+                slot.Clear();
+                CollectTilesWithAka(node, slot, ref aka, depth: 0, lenient: true);
+                if (slot.Count > 0)
+                    lenient++;
+            }
+
+            sb.Append(" seat").Append(i).Append(":strict=").Append(strict).Append("/lenient=").Append(lenient);
+        }
+
+        return sb.ToString();
+    }
+
     public static IReadOnlyList<Meld> ReadMelds()
         => TryGetAddon(out AtkUnitBase* addon) ? ReadMelds(addon, out _) : Array.Empty<Meld>();
 
@@ -576,6 +616,8 @@ internal static unsafe class EmjBoardReader
 
         var melds = new List<Meld>();
         var tiles = new List<int>();
+        var lenientTiles = new List<int>();
+        var note = new System.Text.StringBuilder();
 
         foreach (uint id in MjConstants.MeldGroupNodeIds)
         {
@@ -586,11 +628,36 @@ internal static unsafe class EmjBoardReader
             tiles.Clear();
             int slotAka = 0;
             CollectTilesWithAka(container, tiles, ref slotAka, depth: 0);
+
+            int strictRaw = tiles.Count;
             if (Meld.CollapseTripledRead(tiles) == 3)
                 slotAka /= 3;
 
             bool classified = Meld.TryClassify(tiles, out Meld meld)
                 || (tiles.Count == 2 && tiles[0] == tiles[1] && Meld.TryClassify(tiles, faceDownCount: 2, out meld));
+
+            // Seen live: a pon's sideways (called) tile fails the strict visibility check, leaving two identical
+            // tiles that look like a concealed kan. Re-read the slot accepting every visible node; a full
+            // three- or four-tile set from that read wins over a missing or two-tile strict read.
+            int lenientRaw = -1;
+            if (!classified || meld.Kind == MeldKind.Kan)
+            {
+                lenientTiles.Clear();
+                int lenientAka = 0;
+                CollectTilesWithAka(container, lenientTiles, ref lenientAka, depth: 0, lenient: true);
+                lenientRaw = lenientTiles.Count;
+                if (Meld.CollapseTripledRead(lenientTiles) == 3)
+                    lenientAka /= 3;
+                if (lenientTiles.Count > tiles.Count && Meld.TryClassify(lenientTiles, out Meld lenientMeld))
+                {
+                    meld = lenientMeld;
+                    slotAka = lenientAka;
+                    classified = true;
+                }
+            }
+
+            note.Append(' ').Append(id).Append(":strict=").Append(strictRaw).Append("/lenient=").Append(lenientRaw)
+                .Append("->").Append(classified ? meld.ToString() : "unclassified");
 
             if (!classified)
                 continue;
@@ -608,6 +675,14 @@ internal static unsafe class EmjBoardReader
             melds.Add(meld);
         }
 
+        string noteText = note.ToString();
+        if (noteText != lastOwnMeldNote)
+        {
+            lastOwnMeldNote = noteText;
+            if (noteText.Length > 0)
+                MjLog.Info("TRACE own melds:" + noteText);
+        }
+
         return melds;
     }
 
@@ -622,9 +697,12 @@ internal static unsafe class EmjBoardReader
     /// <param name="akaCount">Incremented for every red-five icon.</param>
     /// <param name="depth">Current walk depth.</param>
     /// <param name="akaFlags">Optional: receives one red-five flag per entry added to <paramref name="tiles"/>.</param>
-    private static void CollectTilesWithAka(AtkResNode* node, List<int> tiles, ref int akaCount, int depth, List<bool>? akaFlags = null)
+    /// <param name="lenient">Accept any node the game marks visible, ignoring alpha and scale (sideways tiles fail the strict check).</param>
+    private static void CollectTilesWithAka(AtkResNode* node, List<int> tiles, ref int akaCount, int depth, List<bool>? akaFlags = null, bool lenient = false)
     {
-        if (!IsEffectivelyVisible(node) || depth > MjConstants.NodeWalkMaxDepth)
+        if (node == null || depth > MjConstants.NodeWalkMaxDepth)
+            return;
+        if (lenient ? !node->IsVisible() : !IsEffectivelyVisible(node))
             return;
 
         if (node->Type == NodeType.Image)
@@ -647,13 +725,13 @@ internal static unsafe class EmjBoardReader
             {
                 AtkUldManager* uld = &component->UldManager;
                 for (int i = 0; i < uld->NodeListCount; i++)
-                    CollectTilesWithAka(uld->NodeList[i], tiles, ref akaCount, depth + 1, akaFlags);
+                    CollectTilesWithAka(uld->NodeList[i], tiles, ref akaCount, depth + 1, akaFlags, lenient);
                 return;
             }
         }
 
         for (AtkResNode* child = node->ChildNode; child != null; child = child->PrevSiblingNode)
-            CollectTilesWithAka(child, tiles, ref akaCount, depth + 1, akaFlags);
+            CollectTilesWithAka(child, tiles, ref akaCount, depth + 1, akaFlags, lenient);
     }
 
     /// <summary>Hand tile node -> button (NodeList[0]) -> image (NodeList[ImageIndex]) -> texture path, visibility- and alpha-checked at every step.</summary>

@@ -115,3 +115,23 @@ public class LiveReadFixTests
         return tiles;
     }
 }
+
+public class ChiitoiRegularTiebreakTests
+{
+    [Fact]
+    public void SevenPairsOnlyHand_ShedsTheIsolatedTerminalBeforeARunShape()
+    {
+        // Seen live (East 2 repeat, third hand): four pairs make seven pairs 2-shanten while the regular hand
+        // is 3-shanten. Every loose tile ties on seven-pairs acceptance; the lone 9m costs the regular hand
+        // nothing, the 8s breaks its 78s run shape.
+        var opts = EvalOptions.Default with { ChiitoiRegularTiebreak = true };
+        var ranked = DiscardEvaluator.Rank(Tiles.ParseCounts("9m2233568p5578s33z"), null, seen: null, new EvalContext(), opts);
+
+        // The lone 9m (and the 8p, free while 56p stays) must outrank either half of the 78s run shape.
+        long cut9m = ranked.First(r => r.Option.Tile == Tiles.Index("9m")).Value;
+        long cut8s = ranked.First(r => r.Option.Tile == Tiles.Index("8s")).Value;
+        long cut7s = ranked.First(r => r.Option.Tile == Tiles.Index("7s")).Value;
+        Assert.True(cut9m > cut8s);
+        Assert.True(cut9m > cut7s);
+    }
+}

@@ -428,6 +428,9 @@ internal static unsafe class EmjBoardReader
         for (int i = 0; i < panels.Length; i++)
             panels[i] = ReadPanel(addon, MjConstants.PlayerPanelNodeIds[i]);
 
+        for (int i = 0; i < rivers.Length && i < panels.Length; i++)
+            rivers[i] = WithRiichiTile(addon, i, rivers[i], ref riverAka[i], panels[i].Riichi);
+
         int roundWind = readRoundWind ? FindRoundWind(addon) : -1;
 
         return new BoardSnapshot
@@ -509,6 +512,77 @@ internal static unsafe class EmjBoardReader
     /// riichi slots cannot truncate the remainder of the river. <paramref name="aka"/> is index-aligned with the
     /// result and records whether the slot's first tile image is a red-five icon.
     /// </summary>
+    private static readonly int[] riichiTileIndex = [-1, -1, -1, -1];
+    private static readonly int[] riichiTile = [-1, -1, -1, -1];
+    private static readonly bool[] riichiTileMissLogged = new bool[4];
+
+    /// <summary>
+    /// Seen live: the sideways tile a riichi is declared with is not in the river's regular slots, so it was
+    /// missing from the river (own riichi discard never seen, calls on it "unreadable", one tile short in the
+    /// seen counts). It is looked for as the one tile under the river container that the slots do not account
+    /// for, on a seat showing the Riichi badge, and inserted where it was first seen so later discards still
+    /// append after it.
+    /// </summary>
+    private static IReadOnlyList<int> WithRiichiTile(
+        AtkUnitBase* addon, int seat, IReadOnlyList<int> river, ref IReadOnlyList<bool> aka, bool riichi)
+    {
+        if (!riichi)
+        {
+            riichiTileIndex[seat] = riichiTile[seat] = -1;
+            riichiTileMissLogged[seat] = false;
+            return river;
+        }
+
+        if (riichiTileIndex[seat] > river.Count)
+            riichiTileIndex[seat] = riichiTile[seat] = -1; // river restarted
+
+        if (riichiTile[seat] < 0)
+        {
+            var all = new List<int>();
+            var allAka = new List<bool>();
+            int akaCount = 0;
+            CollectTilesWithAka(addon->GetNodeById(MjConstants.RiverNodeIds[seat].Container), all, ref akaCount, depth: 0, allAka, lenient: true);
+
+            Span<int> surplus = stackalloc int[Tiles.TypeCount];
+            foreach (int t in all)
+                surplus[t]++;
+            int factor = river.Count > 0 ? Math.Clamp(all.Count / river.Count, 1, 3) : 1;
+            foreach (int t in river)
+                surplus[t] -= factor;
+
+            int extra = -1, extras = 0;
+            for (int t = 0; t < Tiles.TypeCount; t++)
+            {
+                if (surplus[t] <= 0)
+                    continue;
+                extra = t;
+                extras++;
+            }
+
+            if (extras != 1)
+            {
+                if (!riichiTileMissLogged[seat])
+                {
+                    riichiTileMissLogged[seat] = true;
+                    MjLog.Info($"TRACE riichi tile: seat {seat} not found (container reads={all.Count}, slots={river.Count}, candidates={extras})");
+                }
+                return river;
+            }
+
+            riichiTile[seat] = extra;
+            riichiTileIndex[seat] = river.Count;
+            MjLog.Info($"TRACE riichi tile: seat {seat} {Tiles.Name(extra)} at river index {river.Count} (container reads={all.Count}, slots={river.Count})");
+        }
+
+        var tiles = new List<int>(river);
+        var akaFlags = new List<bool>(aka);
+        int at = Math.Min(riichiTileIndex[seat], tiles.Count);
+        tiles.Insert(at, riichiTile[seat]);
+        akaFlags.Insert(Math.Min(at, akaFlags.Count), false);
+        aka = akaFlags;
+        return tiles;
+    }
+
     private static IReadOnlyList<int> ReadRiver(AtkUnitBase* addon, uint firstSlot, out IReadOnlyList<bool> aka)
     {
         var tiles = new List<int>();
@@ -552,6 +626,7 @@ internal static unsafe class EmjBoardReader
         string wind = string.Empty;
         int? score = null;
         bool riichi = false;
+        bool paddedScore = false;
 
         foreach (string text in texts)
         {
@@ -566,9 +641,19 @@ internal static unsafe class EmjBoardReader
             }
             else if (TryParseScore(text, out int value))
             {
-                // The panel sometimes duplicates a leading-zero display; keep the highest-magnitude score.
-                if (score is null || Math.Abs(value) > Math.Abs(score.Value))
+                // The panel shows the score twice ("025000" and "25000") and, after a hand, the points won or
+                // lost ("-12600"), which can outlast the result screen. The zero-padded text is always the
+                // score; without one, keep the highest-magnitude number.
+                bool padded = text.Length == 6 && text[0] == '0' && text.All(char.IsAsciiDigit);
+                if (padded)
+                {
                     score = value;
+                    paddedScore = true;
+                }
+                else if (!paddedScore && (score is null || Math.Abs(value) > Math.Abs(score.Value)))
+                {
+                    score = value;
+                }
             }
             else if (name.Length == 0 && !text.Contains('!') && !text.StartsWith('+') && !text.StartsWith('-'))
             {

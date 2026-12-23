@@ -89,6 +89,16 @@ Confirmed working: round and honba tracking on every hand (the first read after 
 - The game shows `Honba N` as a text among the action buttons at hand start (`buttons[Honba 1]`), which could verify the tracker. `/mj board` found no round label text, only `× 1` / `× 0` counters at `1>21>23` and `1>21>22`.
 - State codes seen: 6, 30 own turn; 15 call offered (also the idle state between turns); 9, 12, 22, 7, 19, 35 watching; 27 result screen (read as Watching); 2, 29, 32 between hands.
 
+## Fourth live test (2026-12-23, Ranked Quick, v0.4.5.0, from the pasted `[MJ]` log)
+
+Fourth place: the dealer won five hands in a row (East 1 honba 0 to 4) and two dealer mangan deal-ins ended it below zero. Honba tracking was right on every hand. No own call came up, so the pon-as-kan fix is still unconfirmed.
+
+- **Button brackets work.** `TRACE button 'Pass' found at (1019,1057)-(1509,1102)`, `'Riichi'` one row above. Button texts live at `1>46>104>3>…>4`.
+- **The riichi declaration tile is not in the river slots.** After riichi with 6p the own river read `6m 1z 6z 1p 4m 4s 8s 9s 8m`, no 6p, and the riichi hold lasted 12 s into other players' turns because the river never grew. This also explains the "discard unreadable" calls (strict and lenient slot counts were equal, so it is not a visibility problem). Fix: `WithRiichiTile` looks for the one tile under the river container that the slots do not account for, on a seat with the Riichi badge, and inserts it where first seen; `TRACE riichi tile:` says whether it was found. Unconfirmed guess that the tile is under the same container (node 117/120/123/126 are unaccounted for). The hold now also ends when the hand is back to waiting size.
+- **Score read as the last win/loss.** A panel keeps the points delta (`-12600`) after the result screen; the "largest magnitude" rule took it as the score whenever the real score was smaller (seat at 11,000 read as −12,600 for a whole hand, which feeds the placement model). Fix: the zero-padded text (`011000`) is the score.
+- **Honba and riichi sticks are readable:** `× N` at `1>21>23` matched honba on both surveys, `× N` at `1>21>22` is presumably the stick count. Not used yet; could replace the inferred values.
+- **Strategy gap: no defence against an open dealer.** East 1: dealer ponned East (double wind) on turn 1; with a 2-shanten hand and no value the advisor cut 6p as "best value" at 37 left and dealt into 12,000. Open-hand threats are counted (`threats=1`) but only riichi triggers push/fold. Needs a gated change.
+
 ## Next steps
 
 1. Fix whatever the live test turns up in round tracking. This comes first: the two flags that carry the gain depend on it.

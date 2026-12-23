@@ -1138,7 +1138,9 @@ internal sealed class LiveBoard
             && BestDiscard >= 0
             && now - riichiHoldSince <= RiichiHoldMaxMs
             && board is not null
-            && board.Rivers[MjConstants.SelfIndex].Count == riichiHoldRiverCount;
+            && board.Rivers[MjConstants.SelfIndex].Count == riichiHoldRiverCount
+            // The declaring tile may not show in the river; the hold also ends once the hand is back to waiting size.
+            && EmjBoardReader.TryReadHand(out HandSnapshot held) && held.TilesRead % 3 == 2;
 
         if (Phase == BoardPhase.OurTurn)
         {

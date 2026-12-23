@@ -236,7 +236,7 @@ public sealed class MainWindow : Window, IDisposable
             }
         }
 
-        ImGui.TextColored(Styling.TextDim, dec.Reason);
+        ReasonInline(dec.Reason);
 
         // Show primary tenpai / wait detail if available.
         if (dec.Alternatives is { Count: > 0 } alts)
@@ -309,6 +309,20 @@ public sealed class MainWindow : Window, IDisposable
         }
     }
 
+    /// <summary>The reason for the advice, on the same line as its headline, wrapping at the window edge.</summary>
+    private static void ReasonInline(string? reason)
+    {
+        if (string.IsNullOrEmpty(reason))
+            return;
+
+        ImGui.SameLine();
+        ImGui.PushStyleColor(ImGuiCol.Text, Styling.TextSecondary);
+        ImGui.PushTextWrapPos(0f);
+        ImGui.TextUnformatted($"- {reason}");
+        ImGui.PopTextWrapPos();
+        ImGui.PopStyleColor();
+    }
+
     private void DrawCallAdvice()
     {
         CallAdvice c = board.Call;
@@ -340,9 +354,7 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         ImGui.SetWindowFontScale(1f);
-
-        if (!string.IsNullOrEmpty(c.Reason))
-            ImGui.TextColored(Styling.TextSecondary, c.Reason);
+        ReasonInline(c.Reason);
     }
 
     private void DrawWaitAdvice()

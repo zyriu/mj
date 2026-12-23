@@ -409,7 +409,7 @@ public static class DiscardEvaluator
             {
                 int regular = ShantenCalculator.Regular(hand13, 0);
                 if (regular == option.Shanten + 1)
-                    acceptance += RegularUkeire(hand13, regular, seen) * (long)UkeireWeight / 3;
+                    acceptance += RegularUkeire(hand13, regular, seen);
             }
 
             long value = ProgressValue(hand13, melds, option.Tile, option.Shanten, acceptance, akaRemaining, seen, ctx, opts);

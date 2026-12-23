@@ -314,32 +314,35 @@ public sealed class MainWindow : Window, IDisposable
         CallAdvice c = board.Call;
         string offered = c.OfferedTile >= 0 ? Tiles.Name(c.OfferedTile) : "";
 
+        ImGui.SetWindowFontScale(1.6f);
         switch (c.Action)
         {
             case CallAction.Ron:
-                ImGui.TextColored(Styling.AccentMint, "CALL RON");
+                ImGui.TextColored(Styling.AccentAmberSoft, ">>> CALL RON <<<");
                 break;
             case CallAction.Tsumo:
-                ImGui.TextColored(Styling.AccentMint, "CALL TSUMO");
+                ImGui.TextColored(Styling.AccentAmberSoft, ">>> CALL TSUMO <<<");
                 break;
             case CallAction.Pon:
                 string ponCut = c.FollowUpDiscard >= 0 ? $" → cut {Tiles.Name(c.FollowUpDiscard)}" : "";
-                ImGui.TextColored(Styling.AccentMintSoft, $"CALL PON {offered}{ponCut}");
+                ImGui.TextColored(Styling.AccentMint, $">>> CALL PON {offered}{ponCut} <<<");
                 break;
             case CallAction.Chi:
                 string pair = c.ConsumeA >= 0 && c.ConsumeB >= 0
                     ? $" with {Tiles.Name(c.ConsumeA)}{Tiles.Name(c.ConsumeB)}"
                     : "";
                 string chiCut = c.FollowUpDiscard >= 0 ? $" → cut {Tiles.Name(c.FollowUpDiscard)}" : "";
-                ImGui.TextColored(Styling.AccentMintSoft, $"CALL CHI {offered}{pair}{chiCut}");
+                ImGui.TextColored(Styling.AccentMint, $">>> CALL CHI {offered}{pair}{chiCut} <<<");
                 break;
             default:
-                ImGui.TextColored(Styling.TextDim, "PASS");
+                ImGui.TextColored(Styling.AccentRose, "PASS");
                 break;
         }
 
+        ImGui.SetWindowFontScale(1f);
+
         if (!string.IsNullOrEmpty(c.Reason))
-            ImGui.TextColored(Styling.TextMuted, c.Reason);
+            ImGui.TextColored(Styling.TextSecondary, c.Reason);
     }
 
     private void DrawWaitAdvice()

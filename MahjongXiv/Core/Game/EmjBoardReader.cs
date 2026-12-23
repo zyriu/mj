@@ -285,6 +285,73 @@ internal static unsafe class EmjBoardReader
         return true;
     }
 
+    /// <summary>
+    /// Screen-space box of the game's action button showing <paramref name="label"/> ("Pon", "Pass", ...),
+    /// found by its text node. Read-only: used to paint a marker over the button, never to press it.
+    /// </summary>
+    public static bool TryGetActionButtonRect(string label, out Vector2 min, out Vector2 max)
+    {
+        min = default;
+        max = default;
+        if (string.IsNullOrEmpty(label) || !TryGetAddon(out AtkUnitBase* addon))
+            return false;
+
+        AtkResNode* text = null;
+        AtkUldManager* root = &addon->UldManager;
+        if (root->NodeList == null)
+            return false;
+        for (int i = 0; i < root->NodeListCount && text == null; i++)
+            text = FindTextNode(root->NodeList[i], label, depth: 0);
+        if (text == null)
+            return false;
+
+        // Prefer the enclosing button over the bare text; a far larger ancestor is a container, not the button.
+        AtkResNode* box = text;
+        AtkResNode* up = text->ParentNode;
+        for (int hops = 0; up != null && hops < 3; hops++, up = up->ParentNode)
+        {
+            if (up->Width >= text->Width && up->Height >= text->Height
+                && up->Width <= Math.Max(text->Width * 4, 320) && up->Height <= Math.Max(text->Height * 5, 140))
+            {
+                box = up;
+            }
+        }
+
+        Vector2 scale = NodeScale(box);
+        min = new Vector2(box->ScreenX, box->ScreenY);
+        max = min + new Vector2(box->Width * scale.X, box->Height * scale.Y);
+        return max.X - min.X > 4f && max.Y - min.Y > 4f;
+    }
+
+    private static AtkResNode* FindTextNode(AtkResNode* node, string label, int depth)
+    {
+        if (node == null || depth > MjConstants.NodeWalkMaxDepth || !node->IsVisible())
+            return null;
+
+        if (node->Type == NodeType.Text)
+        {
+            string text = ((AtkTextNode*)node)->NodeText.ToString();
+            return text.Trim().Equals(label, StringComparison.OrdinalIgnoreCase) ? node : null;
+        }
+
+        if ((int)node->Type >= 1000)
+        {
+            AtkComponentBase* component = ((AtkComponentNode*)node)->Component;
+            if (component != null && component->UldManager.NodeList != null)
+            {
+                AtkUldManager* uld = &component->UldManager;
+                for (int i = 0; i < uld->NodeListCount; i++)
+                {
+                    AtkResNode* found = FindTextNode(uld->NodeList[i], label, depth + 1);
+                    if (found != null)
+                        return found;
+                }
+            }
+        }
+
+        return null;
+    }
+
     private static Vector2 NodeScale(AtkResNode* node)
     {
         var scale = new Vector2(node->ScaleX, node->ScaleY);

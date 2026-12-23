@@ -153,6 +153,7 @@ public sealed record EvalOptions
         CommonSafe = false,
         DangerRefine = false,
         DamaAwareness = false,
+        ChiitoiRegularTiebreak = false,
     };
 
     /// <summary>
@@ -237,8 +238,11 @@ public sealed record EvalOptions
     /// double wind discarded into the riichi player whose seat wind equals the round wind.
     /// Rejected by its Step 9 gate (and one retune); kept off.
     /// </summary>
-    /// <summary>Seven-pairs-only hands at 2+ shanten: break ties by the regular hand each cut keeps. Awaiting its gate.</summary>
-    public bool ChiitoiRegularTiebreak { get; init; }
+    /// <summary>
+    /// Seven-pairs-only hands at 2+ shanten: break ties by the regular hand each cut keeps. Gate (weight 1 per
+    /// regular tile): zq +2.85, zf +1.62, zc +1.74 ACCEPT. The first weight (4 per tile) was rejected at zq -2.45.
+    /// </summary>
+    public bool ChiitoiRegularTiebreak { get; init; } = true;
 
     public bool DangerRefine { get; init; }
 

@@ -127,7 +127,9 @@ internal sealed class SuggestionOverlay
         if (found)
             DrawBrackets(bMin, bMax, palette);
 
-        if (headline is not null)
+        // A pass needs no banner once its button is bracketed; it stays as the fallback when the button is not found.
+        bool isPass = button == "Pass";
+        if (headline is not null && !(isPass && found))
             DrawBanner(headline, detail, palette);
     }
 

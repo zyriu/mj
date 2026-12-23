@@ -18,6 +18,7 @@ On by default (each passed its gate):
 | `PlacementEv` | Tenpai push/fold against a threat by expected placement |
 | `CallKeiten` | Calls for tenpai late in a hand |
 | `WaitQuality` | Prefers waits opponents are likelier to discard |
+| `ChiitoiRegularTiebreak` | Seven-pairs-only hands at 2+ shanten shed the tile the regular hand needs least (added after the third live test) |
 | `DamaAwareness` | Safer cuts in the last 12 draws with a hopeless hand (borderline accept, near no-op in simulation) |
 
 No flag: a called red five counts as dora; round, honba and stick tracking (`/mj round`).
@@ -84,7 +85,7 @@ Confirmed working: round and honba tracking on every hand (the first read after 
 - **Own pon read as a concealed kan.** `melds[Kan:6z6z6z6z]` after a pon, so the hand counted as closed: `RIICHI` was advised with an open hand and values were wrong. Presumed cause: the sideways (called) tile fails the strict visibility check (alpha/scale), leaving two identical tiles, which is how a concealed kan looks. Fix: `ReadMelds` re-reads a slot leniently (game-visible only) when the strict read gives no meld or a kan, and takes a full three- or four-tile set from that read. `TRACE own melds: <slot>:strict=N/lenient=M->…` records the raw counts so the cause can be confirmed.
 - **`pass (discard unreadable)` on three call offers** (one chi, two pon). The discard was not seen in any river; cause unknown (riichi declaration tile is the suspect for one of them). Fix: the advisor now judges every tile the buttons could be about, so the pass is certain or the call names its tiles; `TRACE unread discard:` logs strict and lenient river slot counts.
 - **Riichi highlight still lost.** After pressing Riichi the state stays 6 but the own Riichi badge is already up, so the advice became "discard the drawn tile". `HoldRiichiAdvice` now also holds during the own turn while the badge is up and the river has not grown.
-- **Seven-pairs trap at 2-shanten.** `9m2233568p5578s33z` cut 8s: seven pairs is 2-shanten (15 tiles), the regular hand 3-shanten (47 tiles), and every loose tile tied. `ChiitoiRegularTiebreak` (off until gated) adds a third of the regular acceptance each cut keeps.
+- **Seven-pairs trap at 2-shanten.** `9m2233568p5578s33z` cut 8s: seven pairs is 2-shanten (15 tiles), the regular hand 3-shanten (47 tiles), and every loose tile tied. `ChiitoiRegularTiebreak` adds the regular acceptance each cut keeps as a pure tie-break (1 per tile). Gate: zq +2.85, zf +1.62, zc +1.74, combined +3.16, ACCEPT (about +0.4 rating/game); on by default after v0.4.4.0, which shipped with it off. The first weight (4 per tile) was rejected at zq −2.45: it must stay a tie-break.
 - The game shows `Honba N` as a text among the action buttons at hand start (`buttons[Honba 1]`), which could verify the tracker. `/mj board` found no round label text, only `× 1` / `× 0` counters at `1>21>23` and `1>21>22`.
 - State codes seen: 6, 30 own turn; 15 call offered (also the idle state between turns); 9, 12, 22, 7, 19, 35 watching; 27 result screen (read as Watching); 2, 29, 32 between hands.
 

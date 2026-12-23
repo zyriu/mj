@@ -46,6 +46,7 @@ internal static class LivePolicies
         CallKeiten = false,
         WaitQuality = false,
         DamaAwareness = false,
+        ChiitoiRegularTiebreak = false,
     };
 
     /// <summary>The live engine configured to play exactly like the frozen baseline.</summary>
